@@ -48,7 +48,15 @@ remain unchanged.
   `check_parameter_compat.py`, 3 Python handoff tests, 20 generated-JSX Node contracts, 7 Acorn ES3
   self-tests + 5 final JSX gates, release DLL link, PE/PiPL (`--version 4.6.2`), and Windows
   `LoadLibraryW`/`FreeLibrary` passed.
-- Pending remote Windows CI (`windows-2025` MSVC + Inno Setup 6) validation after push.
+- Remote Windows CI (`windows-2025` MSVC + Inno Setup 6, run `46322039089` on commit
+  `aaf841b733518925b73a480475e3c6e6453cae6b`, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46322039089`):
+  passed (`vendored_offline_build`, `source_checks`, `pe_and_windows_load`, `jsx_syntax`,
+  `installer_lifecycle`), producing artifact `GlitchTrace_v4.6.2-validation-aaf841b733518925b73a480475e3c6e6453cae6b`.
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.6.2`:
+  - `GlitchTrace_v4.6.2_Setup.exe`: SHA-256 `892d7bf3cb02ca4c9d6722a767c52774b49466a445284820d3883015b29fec47` (2,752,291 bytes)
+  - `GlitchTrace_v4.6.2_Portable.zip`: SHA-256 `9915f499ce6d8ea10326e48d64906ae15ca6d287551ff454f09e8cf9915c1db9` (1,231,815 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `9a54047137ab538cd56d704dc4a185e08ae92db1c2d5bc0d8a2d76f44068ea66` (1,441,792 bytes; local `verify_pe.py --version 4.6.2` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `3a9925c967f4baa54c6e21b68d9b72e88e5b6741e09d107105bb50e1415c2436`
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR and reference comparison remain OPEN.
 
 ## v4.6.1 audit, bugfixes & optimizations — 2026-11-29 (Antigravity)
