@@ -483,3 +483,16 @@ commit. See PROVENANCE and CONTINUE for recorded anchors and safe O/S/G comparis
 - Gaps/next: actual AE nine-Null crash retest, host UI/SmartFX/tracking acceptance,
   and staged GPU/MFR/reference parity remain open.
 - Session: ready for next session; owner none.
+
+## 2026-11-29 — Win32 UI polish, CI temp-dir race fix and v4.6.1 validation — Antigravity
+
+- Observed base: `09af63f87e08dcba6e3f6be203a15fcd7059f84e` (after `524c744`, `b0026a6`, `09af63f`).
+- Scope/result: diagnosed CI failure (`46226797823` rustfmt in `src/win_theme.rs`; `46227366232` same-tick `SystemTime::now()` directory collision `Os { code: 183, kind: AlreadyExists }` in parallel `tests/preset_library.rs` test threads). Fixed all test temp-directory/lock helpers with monotonic `AtomicU64` + `AlreadyExists` retry while keeping all Win32 GDI/micro-animation optimizations intact; added 8-thread `Barrier`-synchronized `preset_library` concurrency regression test, offscreen Win32 GDI rendering test (`src/win_theme.rs`), `WM_NCDESTROY` fallback safety, and `--version` PE/PiPL check in `tools/Build-Windows.ps1`.
+- Changed paths: `src/win_theme.rs`, `src/coordinate_file.rs`, `src/preset_library.rs`, `installer/file_ops.rs`, `tests/preset_library.rs`, `tests/presets.rs`, `tests/installer.rs`, `tests/coordinate_file.rs`, `tools/Build-Windows.ps1`, `PROJECT_STATE.md`, `docs/HANDOFF_LOG.md`.
+- Checks: local Windows x64 GNU checks (137 Rust tests, 100-iteration `--test-threads=16` stress loop, fmt/clippy `-D warnings`, release link, PE/PiPL `--version 4.6.1`, `LoadLibraryW`/`FreeLibrary`, JSX/ES3/handoff gates) and Windows CI (`windows-2025` MSVC + Inno Setup 6) passed on `6e3827ce3550ba4688194ff8c52cf0233d919a84`:
+  https://github.com/NasaatR/Glitch_Trace/actions/runs/46296761250
+  (Setup SHA-256 `ba188ebebbb4c29e21c3c4a685d921e94bb736b74b6b633aea4606dfe7ff7278`, Portable SHA-256 `81c91f74b53de9a391f7839fd9eddad7711223c166751e4dfae413022072fc0a`, MSVC AEX SHA-256 `72e92be1bb3af2412c0fbabce8827c11372c8fbc1e2ca7fe7253869e864a7101`; packaged MSVC AEX re-verified locally with `verify_pe.py --version 4.6.1` and `LoadLibraryW`/`FreeLibrary`; artifacts synced to `D:\YandexDisk\GitHub\Glitch_Trace\v4.6.1`).
+- Host/reference evidence: Windows CI and `LoadLibraryW`/`FreeLibrary` only; actual After Effects execution remains unavailable/open.
+- Decisions/compatibility: `4.6.1` version, 134 `Params`, 83 mapped settings, factory defaults and AppId preserved; issued v4.6 GNU binaries remain immutable.
+- Next: run actual After Effects nine-Null crash retest and Win32 Style Studio / preset dialog host UI inspection.
+- Session: ready for next session; owner none.

@@ -53,23 +53,23 @@ IDs, 83 mapped settings, bundled factory defaults and installer AppId are preser
   per-pixel `source_index` calls, hoists bit-depth dispatch, checks null/stride
   bounds, and reads AE input worlds via immutable pointers (`read_unaligned`).
 
+- **Win32 UI & GDI polish (`src/win_theme.rs`, `src/win_style.rs`, `src/win_presets.rs`, `src/win_progress.rs`, `src/win_text.rs`, `src/win_tracking.rs`):** shared dark Win32 theme, smooth hover micro-animations with `SPI_GETCLIENTAREAANIMATION` reduced-motion support, press feedback, keyboard focus-visible rings (`ODS_NOFOCUSRECT`), double-buffered owner-draw buttons/swatches, stock `DC_BRUSH`/`DC_PEN` & stack UTF-16 drawing, `WM_SETREDRAW` list batching, 33 ms progress UI throttling, hoisted `copy_pixels` bit-depth loops, and safe `WM_NCDESTROY` fallback.
+- **Test & CI hardening (`tests/*.rs`, `src/coordinate_file.rs`, `src/preset_library.rs`, `installer/file_ops.rs`, `tools/Build-Windows.ps1`):** added monotonic `AtomicU64` + `AlreadyExists` retry to same-tick temp directories/files across tests (fixing `Os { code: 183 }` flakiness in parallel `tests/preset_library.rs`), added an 8-thread `Barrier`-synchronized concurrency regression test and offscreen Win32 GDI rendering test, and enforced `verify_pe.py --version` in `tools/Build-Windows.ps1`.
+
 ### Checks & open host gates
 - Local Windows x64 (Rust `1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64):
-  129 Windows Rust tests, `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`,
-  `release_version.py --check`, `check_parameter_compat.py`, 3 Python handoff tests,
-  20 generated-JSX Node contract checks, 7 Acorn ES3 self-tests + 5 final JSX gates,
-  release DLL link, PE/PiPL and real Windows `LoadLibraryW`/`FreeLibrary` passed.
+  137 Windows Rust tests (including 8-thread `preset_library` concurrency + offscreen GDI rendering + 100 parallel `--test-threads=16` stress runs), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `release_version.py --check`, `check_parameter_compat.py`, 3 Python handoff tests, 20 generated-JSX Node contract checks, 7 Acorn ES3 self-tests + 5 final JSX gates, release DLL link, PE/PiPL (`--version 4.6.1`), and real Windows `LoadLibraryW`/`FreeLibrary` passed.
 - Windows CI (`windows-2025` MSVC + Inno Setup 6) passed on
-  `d70fd91605e3bb2702d4eea9e7f4751e1064b073`:
-  https://github.com/NasaatR/Glitch_Trace/actions/runs/46221614998
-  (129 Windows MSVC tests, fmt/clippy, vendored offline build, parameter/version,
-  20 JSX contracts, Acorn ES3, MSVC AEX link/PE/LoadLibrary, Inno install/
-  reinstall/backup/uninstall, portable packaging).
-  - Setup SHA-256: `a2f5f6e2d9c505aeb63334211572897955372396aeea9abda274eb776c2283bf`
-  - Portable SHA-256: `38325f20b7de358a2e3c92d29f7f447af4814dc5af9a6436157c4419cc3360cd`
-  - MSVC AEX SHA-256: `c00f7259c7d8c6b38b31c2cb0f7257d6756be68029d9a811f660d21ebdf55fae`
+  `6e3827ce3550ba4688194ff8c52cf0233d919a84`:
+  https://github.com/NasaatR/Glitch_Trace/actions/runs/46296761250
+  (137 Windows MSVC tests, fmt/clippy, vendored offline build, parameter/version,
+  20 JSX contracts, Acorn ES3, MSVC AEX link/PE `--version 4.6.1`/LoadLibrary,
+  Inno install/reinstall/backup/uninstall, portable packaging).
+  - Setup SHA-256: `ba188ebebbb4c29e21c3c4a685d921e94bb736b74b6b633aea4606dfe7ff7278`
+  - Portable SHA-256: `81c91f74b53de9a391f7839fd9eddad7711223c166751e4dfae413022072fc0a`
+  - MSVC AEX SHA-256: `72e92be1bb3af2412c0fbabce8827c11372c8fbc1e2ca7fe7253869e864a7101`
   - Packaged MSVC AEX independently re-verified locally with `verify_pe.py --version 4.6.1`
-    and Windows `LoadLibraryW`/`FreeLibrary`.
+    and Windows `LoadLibraryW`/`FreeLibrary`; artifacts synced to `D:\YandexDisk\GitHub\Glitch_Trace\v4.6.1`.
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR and reference
   comparison remain OPEN.
 
@@ -197,7 +197,7 @@ visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61
 
 ## Sequential session handoff
 
-- Status: **v4.6.1 bugfixes, CPU/tracking optimizations and Win32/JSX hardening; actual AE/crash retest open**.
+- Status: **v4.6.1 bugfixes, CPU/Win32 UI polish and CI stabilization green; actual AE/crash retest open**.
 - Current route: originating account handles GitHub; receiving account works from a private archive without GitHub. One writer at a time.
 - Observed source head before this documentation handoff:
   aff2c833adb03ec35cc0a71ecb654b2e1822cfc7.
