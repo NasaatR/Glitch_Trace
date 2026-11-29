@@ -5,13 +5,13 @@ use crate::{
     core::{self, Box2},
     label_cache::LabelCache,
     presets::{LabelContent, Preset},
-    style_editor::{self as model, ChoiceStyle, Field, HistoryStack, Kind},
+    style_editor::{self as model, ChoiceStyle, Field, HistoryStack, Kind, PresetEntry},
     win_theme::{
-        self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, ERROR_BG, ERROR_BORDER,
-        ERROR_TEXT, EXTENDED_FILL, PANEL, PANEL_BORDER, SS_ENDELLIPSIS, SUCCESS_BG, SUCCESS_BORDER,
-        SUCCESS_TEXT, TBM_GETPOS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_BORDER,
-        TRACK_CHANNEL, TRACK_THUMB, TRACK_THUMB_DISABLED, TRACK_THUMB_HOVER, VIEWPORT_BORDER,
-        color, wide,
+        self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, EM_CANUNDO,
+        EM_GETMODIFY, EM_SETMODIFY, ERROR_BG, ERROR_BORDER, ERROR_TEXT, EXTENDED_FILL, PANEL,
+        PANEL_BORDER, SS_ENDELLIPSIS, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT, TBM_GETPOS,
+        TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_BORDER, TRACK_CHANNEL, TRACK_THUMB,
+        TRACK_THUMB_DISABLED, TRACK_THUMB_HOVER, VIEWPORT_BORDER, color, wide,
     },
 };
 use std::{
@@ -30,7 +30,10 @@ use windows_sys::Win32::{
             ODT_COMBOBOX, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS, TBM_SETPOS, TBM_SETRANGEMAX,
             TBM_SETRANGEMIN, TBS_NOTICKS,
         },
-        Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled},
+        Input::KeyboardAndMouse::{
+            EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE,
+            VK_LEFT, VK_OEM_5, VK_RETURN, VK_RIGHT, VK_SHIFT,
+        },
         WindowsAndMessaging::*,
     },
 };
@@ -55,6 +58,10 @@ const ID_UNDO: i32 = 18;
 const ID_REDO: i32 = 19;
 const ID_RESET_PAGE: i32 = 20;
 const ID_COMPARE: i32 = 21;
+const ID_PRESET_COMBO: i32 = 23;
+const ID_PRESET_PREV: i32 = 24;
+const ID_PRESET_NEXT: i32 = 25;
+const ID_MANAGE_PRESETS: i32 = 26;
 const ID_BG_BASE: i32 = 50;
 const ID_TAB_BASE: i32 = 100;
 
@@ -89,10 +96,13 @@ struct State {
     result: Option<Preset>,
     history: HistoryStack,
     drag_undo: Option<(i32, Preset)>,
+    catalog: Vec<PresetEntry>,
+    active_preset: Option<usize>,
     page: usize,
     backdrop: usize,
     compare_original: bool,
-    children: Vec<HWND>,
+    static_rects: Vec<(HWND, [i32; 4])>,
+    dynamic_rects: Vec<(HWND, [i32; 4])>,
     bindings: Vec<Binding>,
     tooltip: HWND,
     cache: LabelCache,
@@ -217,6 +227,7 @@ unsafe fn child(w: HWND, class: &str, title: &str, id: i32, r: [i32; 4], style: 
 unsafe fn text(w: HWND, id: i32, s: &str) {
     unsafe {
         SetDlgItemTextW(w, id, wide(s).as_ptr());
+        SendDlgItemMessageW(w, id, EM_SETMODIFY, 0, 0);
     }
 }
 
@@ -228,13 +239,87 @@ unsafe fn value_text(w: HWND, id: i32) -> String {
     }
 }
 
-fn number(v: f64) -> String {
-    let s = format!("{v:.2}");
-    let out = s.trim_end_matches('0').trim_end_matches('.');
-    if out == "-0" {
-        "0".to_owned()
-    } else {
-        out.to_owned()
+unsafe fn add_static_ctrl(
+    w: HWND,
+    s: &mut State,
+    class: &str,
+    title: &str,
+    id: i32,
+    r: [i32; 4],
+    style: u32,
+) -> HWND {
+    unsafe {
+        let h = child(w, class, title, id, r, style);
+        s.static_rects.push((h, r));
+        h
+    }
+}
+
+unsafe fn add_dynamic_ctrl(
+    w: HWND,
+    s: &mut State,
+    class: &str,
+    title: &str,
+    id: i32,
+    r: [i32; 4],
+    style: u32,
+) -> HWND {
+    unsafe {
+        let h = child(w, class, title, id, r, style);
+        s.dynamic_rects.push((h, r));
+        h
+    }
+}
+
+unsafe fn reposition_layout(w: HWND, s: &State) {
+    unsafe {
+        let (sx, sy) = scale(w);
+        for &(h, r) in s.static_rects.iter().chain(s.dynamic_rects.iter()) {
+            if !h.is_null() && IsWindow(h) != 0 {
+                let rc = scale_rect(sx, sy, r[0], r[1], r[2], r[3]);
+                SetWindowPos(
+                    h,
+                    std::ptr::null_mut(),
+                    rc.left,
+                    rc.top,
+                    (rc.right - rc.left).max(1),
+                    (rc.bottom - rc.top).max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+unsafe fn sync_preset_match(w: HWND, s: &mut State, preserve_look: bool) {
+    unsafe {
+        if let Some(idx) = model::matching_catalog_index(&s.catalog, &s.draft) {
+            s.active_preset = Some(idx);
+        } else if !preserve_look {
+            s.active_preset = None;
+        }
+        let combo = GetDlgItem(w, ID_PRESET_COMBO);
+        if !combo.is_null() {
+            let sel = s.active_preset.map_or(-1isize, |i| i as isize);
+            SendMessageW(combo, CB_SETCURSEL, sel as usize, 0);
+            InvalidateRect(combo, std::ptr::null(), 0);
+        }
+    }
+}
+
+unsafe fn refresh_presets(w: HWND, s: &mut State, preserve_look: bool) {
+    unsafe {
+        s.catalog = model::load_catalog();
+        let combo = GetDlgItem(w, ID_PRESET_COMBO);
+        if !combo.is_null() {
+            SendMessageW(combo, WM_SETREDRAW, 0, 0);
+            SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+            for entry in &s.catalog {
+                SendMessageW(combo, CB_ADDSTRING, 0, wide(&entry.name).as_ptr() as isize);
+            }
+            SendMessageW(combo, WM_SETREDRAW, 1, 0);
+        }
+        sync_preset_match(w, s, preserve_look);
     }
 }
 
@@ -293,6 +378,13 @@ unsafe fn sync_enabled(w: HWND, s: &State) {
         if !pix_h.is_null() {
             EnableWindow(pix_h, pix_on);
         }
+        let has_catalog = i32::from(!s.catalog.is_empty());
+        for id in [ID_PRESET_PREV, ID_PRESET_NEXT] {
+            let h = GetDlgItem(w, id);
+            if !h.is_null() {
+                EnableWindow(h, has_catalog);
+            }
+        }
         for i in 0..model::PAGES.len() {
             let tab = GetDlgItem(w, ID_TAB_BASE + i as i32);
             if !tab.is_null() {
@@ -309,7 +401,7 @@ unsafe fn build(w: HWND, s: &mut State) {
             DestroyWindow(s.tooltip);
         }
         s.tooltip = win_theme::create_tooltip(w);
-        for h in s.children.drain(..) {
+        for (h, _) in s.dynamic_rects.drain(..) {
             DestroyWindow(h);
         }
         s.bindings.clear();
@@ -322,24 +414,26 @@ unsafe fn build(w: HWND, s: &mut State) {
             let reset_id = 600 + i as i32;
             let mut seg_count = 0;
 
-            s.children.push(child(
+            add_dynamic_ctrl(
                 w,
+                s,
                 "STATIC",
                 field.label,
                 label_id,
-                [576, y + 4, 136, 20],
+                [576, y + 4, 130, 20],
                 SS_ENDELLIPSIS,
-            ));
+            );
 
             let v = model::get(&s.draft, field.id);
             match field.kind {
                 Kind::Toggle => {
-                    let h = child(
+                    let h = add_dynamic_ctrl(
                         w,
+                        s,
                         "BUTTON",
                         "",
                         id,
-                        [718, y + 1, 96, 24],
+                        [712, y + 1, 96, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
                     );
                     win_theme::attach_interactive_button(h);
@@ -352,24 +446,24 @@ unsafe fn build(w: HWND, s: &mut State) {
                             field.format_default()
                         ),
                     );
-                    s.children.push(h);
                 }
                 Kind::Choice(choices) => match field.choice_style() {
                     Some(ChoiceStyle::Segmented) => {
                         seg_count = choices.len();
-                        let total_w = 294;
+                        let total_w = 302;
                         let gap = 3;
                         let count = choices.len() as i32;
                         let seg_w = (total_w - gap * (count - 1)) / count;
                         for (k, choice) in choices.iter().enumerate() {
-                            let sx = 718 + k as i32 * (seg_w + gap);
+                            let sx = 712 + k as i32 * (seg_w + gap);
                             let w_last = if k + 1 == choices.len() {
-                                718 + total_w - sx
+                                712 + total_w - sx
                             } else {
                                 seg_w
                             };
-                            let h = child(
+                            let h = add_dynamic_ctrl(
                                 w,
+                                s,
                                 "BUTTON",
                                 choice,
                                 seg_id(i, k),
@@ -381,22 +475,22 @@ unsafe fn build(w: HWND, s: &mut State) {
                                 s.tooltip,
                                 h,
                                 &format!(
-                                    "{}: {} (Default: {})",
+                                    "{}: {} (Default: {}) — Left/Right arrows switch",
                                     field.label,
                                     choice,
                                     field.format_default()
                                 ),
                             );
-                            s.children.push(h);
                         }
                     }
                     _ => {
-                        let h = child(
+                        let h = add_dynamic_ctrl(
                             w,
+                            s,
                             "COMBOBOX",
                             "",
                             id,
-                            [718, y, 294, 240],
+                            [712, y, 302, 240],
                             WS_TABSTOP
                                 | WS_VSCROLL
                                 | CBS_DROPDOWNLIST as u32
@@ -419,16 +513,16 @@ unsafe fn build(w: HWND, s: &mut State) {
                                 field.format_default()
                             ),
                         );
-                        s.children.push(h);
                     }
                 },
                 Kind::Number(lo, hi, step) => {
-                    let h = child(
+                    let h = add_dynamic_ctrl(
                         w,
+                        s,
                         "msctls_trackbar32",
                         "",
                         id,
-                        [718, y, 198, 25],
+                        [712, y, 204, 25],
                         WS_TABSTOP | TBS_NOTICKS,
                     );
                     win_theme::apply_control_theme(h, "DarkMode_Explorer");
@@ -447,15 +541,15 @@ unsafe fn build(w: HWND, s: &mut State) {
                         s.tooltip,
                         h,
                         &format!(
-                            "Double-click slider to reset {} to {}",
+                            "Double-click or Ctrl+click slider to reset {} to {} (Shift+Wheel for fine step)",
                             field.label,
                             field.format_default()
                         ),
                     );
-                    s.children.push(h);
 
-                    let eh = child(
+                    let eh = add_dynamic_ctrl(
                         w,
+                        s,
                         "EDIT",
                         "",
                         edit,
@@ -464,27 +558,34 @@ unsafe fn build(w: HWND, s: &mut State) {
                     );
                     win_theme::attach_edit_enhancements(eh, w, edit, WM_APP_EDIT_ENTER);
                     if let Value::Number(val) = v {
-                        text(w, edit, &number(val));
+                        text(w, edit, &model::format_number(val));
                     }
                     win_theme::add_tooltip(
                         s.tooltip,
                         eh,
                         "Exact value (Enter previews; extended values beyond slider rail allowed)",
                     );
-                    s.children.push(eh);
 
                     if !field.unit().is_empty() {
-                        let uh = child(w, "STATIC", field.unit(), unit_id, [988, y + 4, 24, 18], 0);
-                        s.children.push(uh);
+                        add_dynamic_ctrl(
+                            w,
+                            s,
+                            "STATIC",
+                            field.unit(),
+                            unit_id,
+                            [988, y + 4, 26, 18],
+                            0,
+                        );
                     }
                 }
                 Kind::Color => {
-                    let h = child(
+                    let h = add_dynamic_ctrl(
                         w,
+                        s,
                         "BUTTON",
                         "",
                         id,
-                        [718, y + 1, 46, 24],
+                        [712, y + 1, 46, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
                     );
                     win_theme::attach_interactive_button(h);
@@ -496,45 +597,46 @@ unsafe fn build(w: HWND, s: &mut State) {
                             field.format_default()
                         ),
                     );
-                    s.children.push(h);
 
                     let hex = if let Value::Color(c) = v {
                         model::format_hex(c)
                     } else {
                         String::new()
                     };
-                    let eh = child(
+                    let eh = add_dynamic_ctrl(
                         w,
+                        s,
                         "EDIT",
-                        &hex,
+                        "",
                         edit,
-                        [770, y + 1, 90, 23],
+                        [764, y + 1, 174, 23],
                         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
                     );
+                    text(w, edit, &hex);
                     win_theme::attach_edit_enhancements(eh, w, edit, WM_APP_EDIT_ENTER);
                     win_theme::add_tooltip(
                         s.tooltip,
                         eh,
-                        "Hex (#RRGGBB) or R,G,B — press Enter to preview",
+                        "#RRGGBB, 0xRRGGBB, rgb(r,g,b), or R,G,B — press Enter to preview",
                     );
-                    s.children.push(eh);
 
-                    let ph = child(
+                    let ph = add_dynamic_ctrl(
                         w,
+                        s,
                         "BUTTON",
                         "Pick…",
                         unit_id,
-                        [866, y + 1, 68, 24],
+                        [944, y + 1, 70, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
                     );
                     win_theme::attach_interactive_button(ph);
                     win_theme::add_tooltip(s.tooltip, ph, "Open dark Color Picker");
-                    s.children.push(ph);
                 }
             }
 
-            let rh = child(
+            let rh = add_dynamic_ctrl(
                 w,
+                s,
                 "BUTTON",
                 "R",
                 reset_id,
@@ -547,7 +649,6 @@ unsafe fn build(w: HWND, s: &mut State) {
                 rh,
                 &format!("Reset {} to {}", field.label, field.format_default()),
             );
-            s.children.push(rh);
 
             s.bindings.push(Binding {
                 field,
@@ -569,6 +670,16 @@ unsafe fn build(w: HWND, s: &mut State) {
 unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
     unsafe {
         for (id, msg) in [
+            (
+                ID_PRESET_COMBO,
+                "Switch saved preset, My Default, or Text Look with live preview",
+            ),
+            (ID_PRESET_PREV, "Previous preset or look"),
+            (ID_PRESET_NEXT, "Next preset or look"),
+            (
+                ID_MANAGE_PRESETS,
+                "Open Manage Presets (save, rename, duplicate, Set Default)",
+            ),
             (ID_PIXEL_FONT, "Revert to built-in 5x7 pixel font"),
             (ID_COPY_JSON, "Copy schema-1 JSON snapshot to clipboard"),
             (
@@ -579,8 +690,8 @@ unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
                 ID_SNAPSHOT_DLG,
                 "Open JSON snapshot editor, import/export & My Default promoter",
             ),
-            (ID_UNDO, "Undo last edit in Style Studio"),
-            (ID_REDO, "Redo undone edit in Style Studio"),
+            (ID_UNDO, "Undo last edit in Style Studio (Ctrl+Z)"),
+            (ID_REDO, "Redo undone edit in Style Studio (Ctrl+Y)"),
             (
                 ID_RESET_PAGE,
                 "Reset all controls on this tab to GlitchTrace Default",
@@ -591,7 +702,7 @@ unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
             ),
             (
                 ID_COMPARE,
-                "Toggle preview between original settings and current draft",
+                "Toggle preview between original settings and current draft (\\)",
             ),
         ] {
             let h = GetDlgItem(w, id);
@@ -619,7 +730,7 @@ unsafe fn sync_binding_controls(w: HWND, s: &mut State, b_idx: usize) {
                     );
                     InvalidateRect(h, std::ptr::null(), 0);
                 }
-                text(w, b.edit, &number(val));
+                text(w, b.edit, &model::format_number(val));
             }
             (Kind::Toggle, Value::Toggle(_)) => {
                 let h = GetDlgItem(w, b.id);
@@ -671,7 +782,7 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
             }
             Kind::Color => {
                 let c = model::parse_hex_or_rgb(&raw)
-                    .ok_or_else(|| format!("{}: enter #RRGGBB or R,G,B", field.label))?;
+                    .ok_or_else(|| format!("{}: enter #RRGGBB, rgb(), or R,G,B", field.label))?;
                 Value::Color(c)
             }
             _ => return Ok(false),
@@ -684,6 +795,7 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
         s.history.record(prev, &s.draft);
         s.compare_original = false;
         sync_binding_controls(w, s, b_idx);
+        sync_preset_match(w, s, false);
         sync_enabled(w, s);
         Ok(true)
     }
@@ -691,8 +803,16 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
 
 unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
     unsafe {
+        let prev = s.draft.clone();
         let mut candidate = s.draft.clone();
+        let mut modified_edits = Vec::new();
         for b in &s.bindings {
+            if !matches!(b.field.kind, Kind::Number(..) | Kind::Color) {
+                continue;
+            }
+            if SendDlgItemMessageW(w, b.edit, EM_GETMODIFY, 0, 0) == 0 {
+                continue;
+            }
             match b.field.kind {
                 Kind::Number(..) => {
                     let value = value_text(w, b.edit)
@@ -702,17 +822,27 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
                         .map_err(|_| format!("{}: enter a valid number", b.field.label))?;
                     model::set(&mut candidate, b.field.id, Value::Number(value))
                         .map_err(|e| format!("{}: {e}", b.field.label))?;
+                    modified_edits.push(b.edit);
                 }
                 Kind::Color => {
-                    let c = model::parse_hex_or_rgb(&value_text(w, b.edit))
-                        .ok_or_else(|| format!("{}: enter #RRGGBB or R,G,B", b.field.label))?;
+                    let c = model::parse_hex_or_rgb(&value_text(w, b.edit)).ok_or_else(|| {
+                        format!("{}: enter #RRGGBB, rgb(), or R,G,B", b.field.label)
+                    })?;
                     model::set(&mut candidate, b.field.id, Value::Color(c))
                         .map_err(|e| format!("{}: {e}", b.field.label))?;
+                    modified_edits.push(b.edit);
                 }
                 _ => {}
             }
         }
-        s.draft = candidate;
+        if !modified_edits.is_empty() {
+            s.draft = candidate;
+            s.history.record(prev, &s.draft);
+            sync_preset_match(w, s, false);
+            for eid in modified_edits {
+                SendDlgItemMessageW(w, eid, EM_SETMODIFY, 0, 0);
+            }
+        }
         Ok(())
     }
 }
@@ -1051,17 +1181,17 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         };
         win_theme::draw_text(
             dc,
-            sr(576, 91, 250, 18),
+            sr(576, 91, 212, 18),
             &section,
             TEXT_MUTED,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         win_theme::draw_text(
             dc,
-            sr(826, 91, 132, 18),
-            "Dbl-click slider resets",
+            sr(792, 91, 166, 18),
+            "Dbl / Ctrl+click resets",
             TEXT_MUTED,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         win_theme::fill_rect(dc, sr(576, 117, 464, 1), PANEL_BORDER);
 
@@ -1102,13 +1232,20 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     match catch_unwind(AssertUnwindSafe(|| unsafe { proc_inner(w, m, wp, lp) })) {
         Ok(value) => value,
         Err(_) => unsafe {
-            EndDialog(w, 2);
+            win_theme::end_modal_dialog(w, 2);
             1
         },
     }
 }
 
-unsafe fn apply_new_draft(w: HWND, s: &mut State, next: Preset, msg: String, kind: StatusKind) {
+unsafe fn apply_new_draft(
+    w: HWND,
+    s: &mut State,
+    next: Preset,
+    msg: String,
+    kind: StatusKind,
+    preserve_look: bool,
+) {
     unsafe {
         let prev = s.draft.clone();
         s.history.record(prev, &next);
@@ -1116,8 +1253,39 @@ unsafe fn apply_new_draft(w: HWND, s: &mut State, next: Preset, msg: String, kin
         s.compare_original = false;
         s.status = msg;
         s.status_kind = kind;
+        sync_preset_match(w, s, preserve_look);
         build(w, s);
         schedule(w);
+    }
+}
+
+unsafe fn apply_catalog_idx(w: HWND, s: &mut State, idx: usize) {
+    unsafe {
+        let Some(entry) = s.catalog.get(idx).cloned() else {
+            return;
+        };
+        match model::apply_catalog_entry(&entry, &s.draft) {
+            Ok(next) => {
+                let is_look = matches!(entry.source, model::PresetSource::TextLook(_));
+                if is_look {
+                    s.active_preset = Some(idx);
+                }
+                let msg = if is_look {
+                    format!("Applied {} (preserves detection & graphics).", entry.name)
+                } else {
+                    format!(
+                        "Loaded {} [{}] — commits only on Apply.",
+                        entry.name, entry.badge
+                    )
+                };
+                apply_new_draft(w, s, next, msg, StatusKind::Success, is_look);
+            }
+            Err(e) => {
+                s.status = e;
+                s.status_kind = StatusKind::Error;
+                InvalidateRect(w, std::ptr::null(), 0);
+            }
+        }
     }
 }
 
@@ -1136,13 +1304,15 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             };
             InitCommonControlsEx(&controls);
             win_theme::apply_dark_chrome(w);
+            win_theme::clamp_to_monitor_work_area(w, 12);
             let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HFONT;
             s.title_font = win_theme::derive_font(base_font, 4, FW_SEMIBOLD as i32);
             s.caption_font = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
 
             for (i, page) in model::PAGES.iter().enumerate() {
-                let h = child(
+                let h = add_static_ctrl(
                     w,
+                    s,
                     "BUTTON",
                     page,
                     ID_TAB_BASE + i as i32,
@@ -1152,10 +1322,43 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 win_theme::attach_interactive_button(h);
             }
 
+            // Preset switcher strip aligned directly above Inspector card (`560..1056, y=46`)
+            let pcombo = add_static_ctrl(
+                w,
+                s,
+                "COMBOBOX",
+                "",
+                ID_PRESET_COMBO,
+                [560, 46, 336, 260],
+                WS_TABSTOP
+                    | WS_VSCROLL
+                    | CBS_DROPDOWNLIST as u32
+                    | CBS_OWNERDRAWFIXED as u32
+                    | CBS_HASSTRINGS as u32,
+            );
+            win_theme::apply_control_theme(pcombo, "DarkMode_CFD");
+            for (id, title, r) in [
+                (ID_PRESET_PREV, "‹", [902, 46, 28, 28]),
+                (ID_PRESET_NEXT, "›", [934, 46, 28, 28]),
+                (ID_MANAGE_PRESETS, "Presets…", [968, 46, 88, 28]),
+            ] {
+                let h = add_static_ctrl(
+                    w,
+                    s,
+                    "BUTTON",
+                    title,
+                    id,
+                    r,
+                    WS_TABSTOP | BS_OWNERDRAW as u32,
+                );
+                win_theme::attach_interactive_button(h);
+            }
+
             // Preview controls strip
             for (i, title) in ["Dark", "Mid", "Checker"].iter().enumerate() {
-                let h = child(
+                let h = add_static_ctrl(
                     w,
+                    s,
                     "BUTTON",
                     title,
                     ID_BG_BASE + i as i32,
@@ -1164,8 +1367,9 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 );
                 win_theme::attach_interactive_button(h);
             }
-            let cmp = child(
+            let cmp = add_static_ctrl(
                 w,
+                s,
                 "BUTTON",
                 "Compare",
                 ID_COMPARE,
@@ -1175,8 +1379,9 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             win_theme::attach_interactive_button(cmp);
 
             // Inspector page reset
-            let rp = child(
+            let rp = add_static_ctrl(
                 w,
+                s,
                 "BUTTON",
                 "Reset Page",
                 ID_RESET_PAGE,
@@ -1200,9 +1405,18 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 (ID_APPLY, "Apply", [864, 552, 92, 34]),
                 (ID_CANCEL, "Cancel", [964, 552, 92, 34]),
             ] {
-                let h = child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
+                let h = add_static_ctrl(
+                    w,
+                    s,
+                    "BUTTON",
+                    title,
+                    id,
+                    r,
+                    WS_TABSTOP | BS_OWNERDRAW as u32,
+                );
                 win_theme::attach_interactive_button(h);
             }
+            refresh_presets(w, s, false);
             build(w, s);
             if let Err(e) = preview(s) {
                 s.status = e;
@@ -1221,7 +1435,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             let id = (wp & 0xffff) as i32;
             if matches!(
                 id,
-                ID_CHOOSE_FONT | ID_EDIT_TEXT | ID_EDIT_TEMPLATE | ID_SNAPSHOT_DLG
+                ID_CHOOSE_FONT
+                    | ID_EDIT_TEXT
+                    | ID_EDIT_TEMPLATE
+                    | ID_SNAPSHOT_DLG
+                    | ID_MANAGE_PRESETS
             ) {
                 let draft = match cell.try_borrow() {
                     Ok(s) => s.draft.clone(),
@@ -1272,6 +1490,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             (p, "Template updated in draft.".into())
                         })
                     }),
+                    ID_MANAGE_PRESETS => {
+                        crate::win_presets::manage_with_owner(draft, w).map(|choice| {
+                            choice.map(|p| (p, "Loaded preset into Style Studio draft.".into()))
+                        })
+                    }
                     _ => draft.to_json().and_then(|json| {
                         crate::win_snapshot::open(w, json, None).map(|choice| {
                             choice
@@ -1280,9 +1503,12 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     }),
                 };
                 if let Ok(mut s) = cell.try_borrow_mut() {
+                    if matches!(id, ID_SNAPSHOT_DLG | ID_MANAGE_PRESETS) {
+                        refresh_presets(w, &mut s, false);
+                    }
                     match result {
                         Ok(Some((p, msg))) => {
-                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success);
+                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success, false);
                         }
                         Ok(None) => {}
                         Err(e) => {
@@ -1300,6 +1526,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     Ok(s) => s.draft.clone(),
                     Err(_) => return 0,
                 };
+                let mut opened_modal = false;
                 let outcome = match clipboard::read_text()
                     .and_then(|txt| Preset::from_json(txt.as_bytes()))
                 {
@@ -1308,6 +1535,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         "Pasted schema-1 JSON snapshot from clipboard.".to_owned(),
                     ))),
                     Err(err) => {
+                        opened_modal = true;
                         let fallback_json = draft.to_json().unwrap_or_default();
                         crate::win_snapshot::open(w, fallback_json, Some((&err, true))).map(|opt| {
                             opt.map(|p| (p, "Applied JSON snapshot from editor.".to_owned()))
@@ -1315,9 +1543,12 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     }
                 };
                 if let Ok(mut s) = cell.try_borrow_mut() {
+                    if opened_modal {
+                        refresh_presets(w, &mut s, false);
+                    }
                     match outcome {
                         Ok(Some((p, msg))) => {
-                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success);
+                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success, false);
                         }
                         Ok(None) => {}
                         Err(e) => {
@@ -1351,16 +1582,18 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             let msg =
                                 format!("{err} — select and press Ctrl+C or Export .json below.");
                             let res = crate::win_snapshot::open(w, json, Some((&msg, true)));
-                            if let Ok(mut s) = cell.try_borrow_mut()
-                                && let Ok(Some(p)) = res
-                            {
-                                apply_new_draft(
-                                    w,
-                                    &mut s,
-                                    p,
-                                    "Applied JSON snapshot from editor.".into(),
-                                    StatusKind::Success,
-                                );
+                            if let Ok(mut s) = cell.try_borrow_mut() {
+                                refresh_presets(w, &mut s, false);
+                                if let Ok(Some(p)) = res {
+                                    apply_new_draft(
+                                        w,
+                                        &mut s,
+                                        p,
+                                        "Applied JSON snapshot from editor.".into(),
+                                        StatusKind::Success,
+                                        false,
+                                    );
+                                }
                             }
                         }
                     },
@@ -1406,6 +1639,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                     s.history.record(prev, &s.draft);
                                     s.compare_original = false;
                                     sync_binding_controls(w, s, b_idx);
+                                    sync_preset_match(w, s, false);
                                     sync_enabled(w, s);
                                     s.status = format!(
                                         "{} set to {}.",
@@ -1440,12 +1674,37 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         match m {
             WM_CLOSE => {
                 KillTimer(w, PREVIEW_TIMER_ID);
-                EndDialog(w, 2);
+                win_theme::end_modal_dialog(w, 2);
                 1
             }
             WM_DESTROY => {
                 KillTimer(w, PREVIEW_TIMER_ID);
                 0
+            }
+            WM_GETMINMAXINFO => {
+                let mmi = &mut *(lp as *mut MINMAXINFO);
+                mmi.ptMinTrackSize.x = 760;
+                mmi.ptMinTrackSize.y = 470;
+                1
+            }
+            WM_DPICHANGED => {
+                let suggested = &*(lp as *const RECT);
+                SetWindowPos(
+                    w,
+                    std::ptr::null_mut(),
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                win_theme::clamp_to_monitor_work_area(w, 12);
+                1
+            }
+            WM_SIZE => {
+                reposition_layout(w, s);
+                InvalidateRect(w, std::ptr::null(), 0);
+                1
             }
             WM_ERASEBKGND => 1,
             WM_CTLCOLORDLG => s.brush as isize,
@@ -1481,7 +1740,33 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_DRAWITEM => {
                 let d = &*(lp as *const DRAWITEMSTRUCT);
                 if d.CtlType == ODT_COMBOBOX {
-                    win_theme::draw_combo_item(d);
+                    if d.CtlID as i32 == ID_PRESET_COMBO {
+                        if let Some(entry) = s.catalog.get(d.itemID as usize) {
+                            win_theme::draw_combo_item_badged(
+                                d,
+                                Some(&entry.name),
+                                Some(entry.badge),
+                            );
+                        } else if d.itemID == u32::MAX {
+                            if let Some(entry) = s.active_preset.and_then(|i| s.catalog.get(i)) {
+                                win_theme::draw_combo_item_badged(
+                                    d,
+                                    Some(&entry.name),
+                                    Some(entry.badge),
+                                );
+                            } else {
+                                win_theme::draw_combo_item_badged(
+                                    d,
+                                    Some("Custom (modified)"),
+                                    Some("Custom"),
+                                );
+                            }
+                        } else {
+                            win_theme::draw_combo_item(d);
+                        }
+                    } else {
+                        win_theme::draw_combo_item(d);
+                    }
                     return 1;
                 }
                 let id = d.CtlID as i32;
@@ -1608,6 +1893,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             s.history.record(prev, &s.draft);
                             s.compare_original = false;
                             sync_binding_controls(w, s, b_idx);
+                            sync_preset_match(w, s, false);
                             sync_enabled(w, s);
                             s.status = format!(
                                 "Reset {} to default ({}).",
@@ -1659,6 +1945,16 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         s.drag_undo = Some((id, s.draft.clone()));
                     }
                     let pos = SendDlgItemMessageW(w, id, TBM_GETPOS, 0, 0) as f64;
+                    if code == TB_ENDTRACK
+                        && s.drag_undo.is_none()
+                        && let Value::Number(cur) = model::get(&s.draft, field.id)
+                    {
+                        let expected_pos = ((cur.clamp(lo, hi) - lo) / step).round();
+                        if (cur < lo - 1e-4 || cur > hi + 1e-4) && (pos - expected_pos).abs() < 0.5
+                        {
+                            return 1;
+                        }
+                    }
                     let value = (lo + pos * step).clamp(lo, hi);
                     let prev = if code == TB_THUMBTRACK {
                         None
@@ -1678,15 +1974,16 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             }
                             s.compare_original = false;
                             s.sync = true;
-                            text(w, edit, &number(value));
+                            text(w, edit, &model::format_number(value));
                             s.sync = false;
+                            sync_preset_match(w, s, false);
                             if code == TB_ENDTRACK || code != TB_THUMBTRACK {
                                 sync_enabled(w, s);
                             }
                             s.status = format!(
-                                "{} = {}{}  (double-click slider to reset to {})",
+                                "{} = {}{}  (double-click or Ctrl+click slider to reset to {})",
                                 field.label,
-                                number(value),
+                                model::format_number(value),
                                 field.unit(),
                                 field.format_default()
                             );
@@ -1710,7 +2007,8 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 if id == ID_CANCEL {
-                    EndDialog(w, 2);
+                    KillTimer(w, PREVIEW_TIMER_ID);
+                    win_theme::end_modal_dialog(w, 2);
                     return 1;
                 }
                 if id == ID_APPLY {
@@ -1721,14 +2019,31 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             preview(s)
                         }) {
                         Ok(()) => {
+                            KillTimer(w, PREVIEW_TIMER_ID);
                             s.result = Some(s.draft.clone());
-                            EndDialog(w, 1);
+                            win_theme::end_modal_dialog(w, 1);
                         }
                         Err(e) => {
                             s.status = e;
                             s.status_kind = StatusKind::Error;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
+                    }
+                    return 1;
+                }
+                if id == ID_PRESET_COMBO && notify == CBN_SELCHANGE {
+                    let sel = SendDlgItemMessageW(w, ID_PRESET_COMBO, CB_GETCURSEL, 0, 0);
+                    if sel >= 0 {
+                        apply_catalog_idx(w, s, sel as usize);
+                    }
+                    return 1;
+                }
+                if notify == BN_CLICKED && matches!(id, ID_PRESET_PREV | ID_PRESET_NEXT) {
+                    let delta = if id == ID_PRESET_PREV { -1 } else { 1 };
+                    if let Some(next_idx) =
+                        model::step_catalog_index(s.active_preset, s.catalog.len(), delta)
+                    {
+                        apply_catalog_idx(w, s, next_idx);
                     }
                     return 1;
                 }
@@ -1779,6 +2094,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     model::reset_text_font(&mut s.draft);
                     s.history.record(prev, &s.draft);
                     s.compare_original = false;
+                    sync_preset_match(w, s, false);
                     build(w, s);
                     s.status = "Switched back to built-in 5x7 pixel font.".into();
                     s.status_kind = StatusKind::Info;
@@ -1790,6 +2106,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     if let Some(prev) = s.history.undo(&cur) {
                         s.draft = prev;
                         s.compare_original = false;
+                        sync_preset_match(w, s, false);
                         build(w, s);
                         s.status = "Undid last edit.".into();
                         s.status_kind = StatusKind::Info;
@@ -1802,6 +2119,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     if let Some(next) = s.history.redo(&cur) {
                         s.draft = next;
                         s.compare_original = false;
+                        sync_preset_match(w, s, false);
                         build(w, s);
                         s.status = "Redid edit.".into();
                         s.status_kind = StatusKind::Info;
@@ -1815,6 +2133,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
                             s.compare_original = false;
+                            sync_preset_match(w, s, false);
                             build(w, s);
                             s.status = format!(
                                 "Reset {} tab to GlitchTrace Default.",
@@ -1837,6 +2156,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
                             s.compare_original = false;
+                            sync_preset_match(w, s, false);
                             build(w, s);
                             s.status =
                                 "Reset all 6 appearance pages to GlitchTrace Default.".into();
@@ -1863,6 +2183,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             s.history.record(prev, &s.draft);
                             s.compare_original = false;
                             sync_binding_controls(w, s, b_idx);
+                            sync_preset_match(w, s, false);
                             sync_enabled(w, s);
                             s.status = format!(
                                 "Reset {} to default ({}).",
@@ -1898,6 +2219,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                         s.history.record(prev, &s.draft);
                                         s.compare_original = false;
                                         sync_binding_controls(w, s, b_idx);
+                                        sync_preset_match(w, s, false);
                                         sync_enabled(w, s);
                                         s.status_kind = StatusKind::Info;
                                         schedule(w);
@@ -1954,6 +2276,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                 s.history.record(prev, &s.draft);
                                 s.compare_original = false;
                                 sync_binding_controls(w, s, b_idx);
+                                sync_preset_match(w, s, false);
                                 sync_enabled(w, s);
                                 s.status_kind = StatusKind::Info;
                                 schedule(w);
@@ -1973,6 +2296,131 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     }
 }
 
+unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
+    unsafe {
+        if msg.message != WM_KEYDOWN {
+            return false;
+        }
+        let wp = msg.wParam;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let shift = GetKeyState(VK_SHIFT as i32) < 0;
+        let focus = GetFocus();
+        let in_edit = win_theme::is_edit_control(focus);
+
+        if wp == VK_ESCAPE as usize {
+            if !focus.is_null() && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0) != 0 {
+                return false;
+            }
+            PostMessageW(dlg, WM_COMMAND, ID_CANCEL as usize, 0);
+            return true;
+        }
+        if wp == VK_RETURN as usize {
+            if ctrl {
+                PostMessageW(dlg, WM_COMMAND, ID_APPLY as usize, 0);
+                return true;
+            }
+            if !in_edit && !focus.is_null() {
+                let cid = GetDlgCtrlID(focus);
+                let style = GetWindowLongPtrW(focus, GWL_STYLE);
+                if (style & 0xf) == BS_OWNERDRAW as isize {
+                    SendMessageW(
+                        dlg,
+                        WM_COMMAND,
+                        (cid as usize) | ((BN_CLICKED as usize) << 16),
+                        focus as isize,
+                    );
+                    return true;
+                }
+                if SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0) == 0 {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ctrl && wp == b'S' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_APPLY as usize, 0);
+            return true;
+        }
+        if ctrl && wp == b'Z' as usize {
+            if in_edit && SendMessageW(focus, EM_CANUNDO, 0, 0) != 0 {
+                return false;
+            }
+            let target = if shift { ID_REDO } else { ID_UNDO };
+            PostMessageW(dlg, WM_COMMAND, target as usize, 0);
+            return true;
+        }
+        if ctrl && wp == b'Y' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_REDO as usize, 0);
+            return true;
+        }
+        if ctrl && (b'1' as usize..=b'6' as usize).contains(&wp) {
+            let tab = (wp - b'1' as usize) as i32;
+            PostMessageW(dlg, WM_COMMAND, (ID_TAB_BASE + tab) as usize, 0);
+            return true;
+        }
+        if !ctrl && !in_edit && wp == VK_OEM_5 as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            return true;
+        }
+        if !ctrl && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) && !focus.is_null() {
+            let delta = if wp == VK_LEFT as usize { -1 } else { 1 };
+            let cid = GetDlgCtrlID(focus);
+            if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&cid) {
+                let next = (cid - ID_TAB_BASE + delta).rem_euclid(6);
+                let nid = ID_TAB_BASE + next;
+                let nh = GetDlgItem(dlg, nid);
+                if !nh.is_null() {
+                    SetFocus(nh);
+                    SendMessageW(
+                        dlg,
+                        WM_COMMAND,
+                        (nid as usize) | ((BN_CLICKED as usize) << 16),
+                        nh as isize,
+                    );
+                    return true;
+                }
+            } else if (ID_BG_BASE..ID_BG_BASE + 3).contains(&cid) {
+                let next = (cid - ID_BG_BASE + delta).rem_euclid(3);
+                let nid = ID_BG_BASE + next;
+                let nh = GetDlgItem(dlg, nid);
+                if !nh.is_null() {
+                    SetFocus(nh);
+                    SendMessageW(
+                        dlg,
+                        WM_COMMAND,
+                        (nid as usize) | ((BN_CLICKED as usize) << 16),
+                        nh as isize,
+                    );
+                    return true;
+                }
+            } else if cid >= 700 {
+                let row = (cid - 700) / 8;
+                let k = (cid - 700) % 8;
+                let base = 700 + row * 8;
+                let count = (0..8)
+                    .take_while(|n| !GetDlgItem(dlg, base + n).is_null())
+                    .count() as i32;
+                if count > 0 {
+                    let next_k = (k + delta).rem_euclid(count);
+                    let nid = base + next_k;
+                    let nh = GetDlgItem(dlg, nid);
+                    if !nh.is_null() && IsWindowEnabled(nh) != 0 {
+                        SetFocus(nh);
+                        SendMessageW(
+                            dlg,
+                            WM_COMMAND,
+                            (nid as usize) | ((BN_CLICKED as usize) << 16),
+                            nh as isize,
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, String> {
     initial.validate()?;
     let state = RefCell::new(State {
@@ -1981,18 +2429,22 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         result: None,
         history: HistoryStack::new(64),
         drag_undo: None,
+        catalog: Vec::new(),
+        active_preset: None,
         page: 0,
         backdrop: 0,
         compare_original: false,
-        children: Vec::new(),
+        static_rects: Vec::new(),
+        dynamic_rects: Vec::new(),
         bindings: Vec::new(),
         tooltip: std::ptr::null_mut(),
         cache: LabelCache::default(),
         preview_bg: make_preview_bg(0),
         preview_bg_mode: 0,
         pixels: Vec::new(),
-        status: "Double-click any slider to reset to default  ·  Enter updates inline fields."
-            .into(),
+        status:
+            "Dbl / Ctrl+click slider resets · Ctrl+Z/Y Undo/Redo · Ctrl+1..6 Tabs · \\ Compare."
+                .into(),
         status_kind: StatusKind::Info,
         sync: false,
         brush: unsafe { CreateSolidBrush(color(BG)) },
@@ -2002,19 +2454,16 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         caption_font: std::ptr::null_mut(),
     });
     let t = model::dialog_template();
-    let result = unsafe {
-        DialogBoxIndirectParamW(
-            GetModuleHandleW(std::ptr::null()),
-            t.as_ptr().cast(),
+    unsafe {
+        win_theme::run_modal_dialog(
+            &t,
             owner,
             Some(proc),
             &state as *const _ as isize,
+            Some(12),
+            |dlg, msg| handle_modal_key(dlg, msg),
         )
-    };
-    if result == -1 {
-        return Err(format!("Could not open Style Studio ({})", unsafe {
-            GetLastError()
-        }));
+        .map_err(|err| format!("Could not open Style Studio ({err})"))?;
     }
     Ok(state.into_inner().result.take())
 }

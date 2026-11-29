@@ -7,7 +7,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
-    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
     UI::{
         Controls::{
             DRAWITEMSTRUCT, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
@@ -16,8 +16,9 @@ use windows_sys::Win32::{
             TTM_SETTIPTEXTCOLOR, TTTOOLINFOW, WM_MOUSELEAVE,
         },
         Input::KeyboardAndMouse::{
-            GetCapture, GetDoubleClickTime, GetKeyState, IsWindowEnabled, ReleaseCapture,
-            TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_RETURN,
+            EnableWindow, GetCapture, GetDoubleClickTime, GetKeyState, IsWindowEnabled,
+            ReleaseCapture, SetActiveWindow, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+            VK_CONTROL, VK_RETURN, VK_SHIFT,
         },
         WindowsAndMessaging::*,
     },
@@ -68,12 +69,20 @@ const TTM_POP: u32 = WM_USER + 28;
 const TTS_ALWAYSTIP: u32 = 0x01;
 const TTS_NOPREFIX: u32 = 0x02;
 pub const EM_SETSEL: u32 = 0x00B1;
+pub const EM_GETMODIFY: u32 = 0x00B8;
+pub const EM_SETMODIFY: u32 = 0x00B9;
 pub const EM_REPLACESEL: u32 = 0x00C2;
 pub const EM_SETLIMITTEXT: u32 = 0x00C5;
+pub const EM_CANUNDO: u32 = 0x00C6;
 pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const ODT_LISTBOX: u32 = 2;
 pub const SS_ENDELLIPSIS: u32 = 0x0000_4000;
 pub const TBM_GETPOS: u32 = WM_USER;
+const TBM_GETRANGEMIN_MSG: u32 = WM_USER + 1;
+const TBM_GETRANGEMAX_MSG: u32 = WM_USER + 2;
+const TBM_SETPOS_MSG: u32 = WM_USER + 5;
+const TB_THUMBPOSITION_CODE: usize = 4;
+const TB_ENDTRACK_CODE: usize = 8;
 
 // UTF-16 null-terminated property names (zero heap alloc per message).
 const HOVER_PROP: &[u16] = &[
@@ -140,6 +149,26 @@ const TRACK_PROP: &[u16] = &[
     b'k' as u16,
     b'D' as u16,
     b'b' as u16,
+    b'l' as u16,
+    0,
+];
+const MODAL_PROP: &[u16] = &[
+    b'G' as u16,
+    b'l' as u16,
+    b'i' as u16,
+    b't' as u16,
+    b'c' as u16,
+    b'h' as u16,
+    b'T' as u16,
+    b'r' as u16,
+    b'a' as u16,
+    b'c' as u16,
+    b'e' as u16,
+    b'.' as u16,
+    b'M' as u16,
+    b'o' as u16,
+    b'd' as u16,
+    b'a' as u16,
     b'l' as u16,
     0,
 ];
@@ -710,6 +739,10 @@ unsafe extern "system" fn trackbar_subclass_proc(
             }
             WM_LBUTTONDOWN => {
                 if IsWindowEnabled(hwnd) != 0 {
+                    if (wp & 0x0008) != 0 || GetKeyState(VK_CONTROL as i32) < 0 {
+                        fire_trackbar_reset(hwnd, ptr);
+                        return 0;
+                    }
                     let x = (lp & 0xffff) as i16 as i32;
                     let y = ((lp >> 16) & 0xffff) as i16 as i32;
                     let now = GetTickCount64();
@@ -724,9 +757,53 @@ unsafe extern "system" fn trackbar_subclass_proc(
                     (*ptr).last_down = Some((now, x, y));
                 }
             }
+            WM_MOUSEMOVE => {
+                if let Some((_, px, py)) = (*ptr).last_down {
+                    let x = (lp & 0xffff) as i16 as i32;
+                    let y = ((lp >> 16) & 0xffff) as i16 as i32;
+                    let dx_max = (GetSystemMetrics(SM_CXDOUBLECLK) / 2).max(4);
+                    let dy_max = (GetSystemMetrics(SM_CYDOUBLECLK) / 2).max(4);
+                    if (x - px).abs() > dx_max || (y - py).abs() > dy_max {
+                        (*ptr).last_down = None;
+                    }
+                }
+            }
             WM_LBUTTONUP => {
                 if (*ptr).suppress_lbuttonup {
                     (*ptr).suppress_lbuttonup = false;
+                    return 0;
+                }
+            }
+            WM_MOUSEWHEEL => {
+                if IsWindowEnabled(hwnd) != 0 {
+                    let delta = ((wp >> 16) as i16) as i32;
+                    let shift = (wp & 0x0004) != 0 || GetKeyState(VK_SHIFT as i32) < 0;
+                    let min = SendMessageW(hwnd, TBM_GETRANGEMIN_MSG, 0, 0) as i32;
+                    let max = SendMessageW(hwnd, TBM_GETRANGEMAX_MSG, 0, 0) as i32;
+                    let cur = SendMessageW(hwnd, TBM_GETPOS, 0, 0) as i32;
+                    let step = if shift {
+                        1
+                    } else {
+                        ((max - min) / 25).clamp(1, 10)
+                    };
+                    let dir = if delta > 0 {
+                        1
+                    } else if delta < 0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    if dir != 0 && max >= min {
+                        let next = (cur + dir * step).clamp(min, max);
+                        SendMessageW(hwnd, TBM_SETPOS_MSG, 1, next as isize);
+                        SendMessageW(
+                            (*ptr).parent,
+                            WM_HSCROLL,
+                            TB_THUMBPOSITION_CODE | ((next as usize) << 16),
+                            hwnd as isize,
+                        );
+                        SendMessageW((*ptr).parent, WM_HSCROLL, TB_ENDTRACK_CODE, hwnd as isize);
+                    }
                     return 0;
                 }
             }
@@ -1294,8 +1371,46 @@ pub unsafe fn draw_color_swatch(d: &DRAWITEMSTRUCT, rgb_bytes: [u8; 3], surface_
     }
 }
 
+/// Measures badge pill width cleanly using active DC font metrics so badges scale at any DPI.
+unsafe fn draw_badge_pill(dc: HDC, br: RECT, badge: &str, fill: u32, fg: u32) -> i32 {
+    unsafe {
+        let mut calc = RECT::default();
+        let mut w = wide(badge);
+        DrawTextW(
+            dc,
+            w.as_mut_ptr(),
+            w.len() as i32 - 1,
+            &mut calc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let pill_w = (calc.right - calc.left + 14)
+            .max(38)
+            .min((br.right - br.left) / 2);
+        let pill = RECT {
+            left: (br.right - pill_w - 6).max(br.left + 4),
+            top: br.top + 3,
+            right: br.right - 6,
+            bottom: br.bottom - 3,
+        };
+        rounded_rect(dc, pill, 6, fill, Some(PANEL_BORDER));
+        draw_text(dc, pill, badge, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        pill_w + 12
+    }
+}
+
 /// Draws a dark-themed owner-draw ComboBox (`ODT_COMBOBOX`) for both closed trigger and opened popup list items.
 pub unsafe fn draw_combo_item(d: &DRAWITEMSTRUCT) {
+    unsafe {
+        draw_combo_item_badged(d, None, None);
+    }
+}
+
+/// Draws a dark-themed owner-draw ComboBox row with optional right-aligned badge and override display title.
+pub unsafe fn draw_combo_item_badged(
+    d: &DRAWITEMSTRUCT,
+    override_title: Option<&str>,
+    badge: Option<&str>,
+) {
     unsafe {
         if d.CtlType != ODT_COMBOBOX {
             return;
@@ -1303,7 +1418,9 @@ pub unsafe fn draw_combo_item(d: &DRAWITEMSTRUCT) {
         let disabled = (d.itemState & ODS_DISABLED) != 0;
         let selected = (d.itemState & ODS_SELECTED) != 0;
         let in_edit = (d.itemState & ODS_COMBOBOXEDIT) != 0;
-        let title = if d.itemID != u32::MAX {
+        let fetched = if override_title.is_some() {
+            String::new()
+        } else if d.itemID != u32::MAX {
             let len = SendMessageW(d.hwndItem, CB_GETLBTEXTLEN, d.itemID as usize, 0);
             if len > 0 && len < 512 {
                 let mut buf = vec![0u16; len as usize + 1];
@@ -1324,6 +1441,7 @@ pub unsafe fn draw_combo_item(d: &DRAWITEMSTRUCT) {
         } else {
             String::new()
         };
+        let title = override_title.unwrap_or(&fetched);
         let fill = if disabled {
             BUTTON_DISABLED
         } else if !in_edit && selected {
@@ -1335,13 +1453,32 @@ pub unsafe fn draw_combo_item(d: &DRAWITEMSTRUCT) {
         };
         let fg = if disabled { TEXT_MUTED } else { TEXT_PRIMARY };
         fill_rect(d.hDC, d.rcItem, fill);
+        let right_pad = if let Some(b) = badge {
+            draw_badge_pill(
+                d.hDC,
+                d.rcItem,
+                b,
+                if !in_edit && selected {
+                    ACCENT_PRESSED
+                } else {
+                    BG
+                },
+                if !in_edit && selected {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_MUTED
+                },
+            )
+        } else {
+            8
+        };
         let mut text_rect = d.rcItem;
         text_rect.left += 8;
-        text_rect.right -= 8;
+        text_rect.right = (text_rect.right - right_pad).max(text_rect.left + 12);
         draw_text(
             d.hDC,
             text_rect,
-            &title,
+            title,
             fg,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -1374,22 +1511,7 @@ pub unsafe fn draw_listbox_row(
                 fill_rect(bdc, bar, if selected { ACCENT_BORDER } else { TEXT_MUTED });
             }
             let badge_w = if let Some(b) = badge {
-                let w = (b.len() as i32 * 7 + 14).clamp(44, 78);
-                let pill = RECT {
-                    left: br.right - w - 6,
-                    top: br.top + 3,
-                    right: br.right - 6,
-                    bottom: br.bottom - 3,
-                };
-                rounded_rect(bdc, pill, 6, PANEL, Some(PANEL_BORDER));
-                draw_text(
-                    bdc,
-                    pill,
-                    b,
-                    TEXT_MUTED,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                w + 12
+                draw_badge_pill(bdc, br, b, PANEL, TEXT_MUTED)
             } else {
                 8
             };
@@ -1437,6 +1559,229 @@ pub unsafe fn derive_font(base: HFONT, height_delta: i32, weight: i32) -> HFONT 
         } else {
             std::ptr::null_mut()
         }
+    }
+}
+
+/// Derives a DPI-matched Consolas monospace font scaled proportionally to `base`.
+pub unsafe fn derive_mono_font(base: HFONT) -> HFONT {
+    unsafe {
+        let mut lf: LOGFONTW = std::mem::zeroed();
+        if !base.is_null()
+            && GetObjectW(
+                base,
+                std::mem::size_of::<LOGFONTW>() as i32,
+                (&mut lf as *mut LOGFONTW).cast(),
+            ) != 0
+        {
+            lf.lfWeight = FW_NORMAL as i32;
+            lf.lfPitchAndFamily = FIXED_PITCH;
+            lf.lfQuality = CLEARTYPE_QUALITY;
+            lf.lfFaceName = [0; 32];
+            for (dst, ch) in lf.lfFaceName.iter_mut().zip("Consolas".encode_utf16()) {
+                *dst = ch;
+            }
+            CreateFontIndirectW(&lf)
+        } else {
+            CreateFontW(
+                -14,
+                0,
+                0,
+                0,
+                FW_NORMAL as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                FIXED_PITCH as u32,
+                wide("Consolas").as_ptr(),
+            )
+        }
+    }
+}
+
+/// Measures single-line text pixel height for `hwnd`'s dialog font (scales cleanly across DPI).
+pub unsafe fn font_line_height(hwnd: HWND) -> i32 {
+    unsafe {
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return 16;
+        }
+        let font = SendMessageW(hwnd, WM_GETFONT, 0, 0) as HGDIOBJ;
+        let old = if !font.is_null() {
+            SelectObject(dc, font)
+        } else {
+            std::ptr::null_mut()
+        };
+        let mut rc = RECT::default();
+        let mut sample = [b'A' as u16, b'g' as u16, 0];
+        DrawTextW(
+            dc,
+            sample.as_mut_ptr(),
+            2,
+            &mut rc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        if !old.is_null() {
+            SelectObject(dc, old);
+        }
+        ReleaseDC(hwnd, dc);
+        (rc.bottom - rc.top).max(12)
+    }
+}
+
+/// Clamps `hwnd` dimensions to the nearest monitor's taskbar-free work area and centers it cleanly.
+pub unsafe fn clamp_to_monitor_work_area(hwnd: HWND, margin: i32) {
+    unsafe {
+        if hwnd.is_null() {
+            return;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr) == 0 {
+            return;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..std::mem::zeroed()
+        };
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return;
+        }
+        let work = mi.rcWork;
+        let max_w = (work.right - work.left - margin * 2).max(240);
+        let max_h = (work.bottom - work.top - margin * 2).max(200);
+        let cur_w = wr.right - wr.left;
+        let cur_h = wr.bottom - wr.top;
+        let new_w = cur_w.min(max_w);
+        let new_h = cur_h.min(max_h);
+        let new_x = (work.left + ((work.right - work.left) - new_w) / 2)
+            .clamp(work.left, (work.right - new_w).max(work.left));
+        let new_y = (work.top + ((work.bottom - work.top) - new_h) / 2)
+            .clamp(work.top, (work.bottom - new_h).max(work.top));
+        if new_w != cur_w || new_h != cur_h || wr.left != new_x || wr.top != new_y {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                new_x,
+                new_y,
+                new_w,
+                new_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// True when `hwnd` is a Win32 `Edit` control.
+pub unsafe fn is_edit_control(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut cls = [0u16; 32];
+        let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        n > 0 && String::from_utf16_lossy(&cls[..n as usize]).eq_ignore_ascii_case("Edit")
+    }
+}
+
+/// Ends a dialog launched either via `run_modal_dialog` or `DialogBoxIndirectParamW`.
+pub unsafe fn end_modal_dialog(hwnd: HWND, code: isize) {
+    unsafe {
+        let ptr = GetPropW(hwnd, MODAL_PROP.as_ptr()) as *mut Option<isize>;
+        if !ptr.is_null() {
+            *ptr = Some(code);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        } else {
+            EndDialog(hwnd, code);
+        }
+    }
+}
+
+/// Runs a modal Win32 dialog with custom message pre-filtering (shortcuts/APG arrows) and safe owner Z-order restoration.
+pub unsafe fn run_modal_dialog(
+    template: &[u32],
+    owner: HWND,
+    proc: DLGPROC,
+    param: isize,
+    clamp_margin: Option<i32>,
+    mut on_msg: impl FnMut(HWND, &MSG) -> bool,
+) -> Result<isize, u32> {
+    unsafe {
+        let mut result: Option<isize> = None;
+        let dlg = CreateDialogIndirectParamW(
+            GetModuleHandleW(std::ptr::null()),
+            template.as_ptr().cast(),
+            owner,
+            proc,
+            param,
+        );
+        if dlg.is_null() {
+            return Err(GetLastError());
+        }
+        struct ModalGuard {
+            dlg: HWND,
+            owner: HWND,
+            re_enable_owner: bool,
+        }
+        impl Drop for ModalGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.re_enable_owner && !self.owner.is_null() && IsWindow(self.owner) != 0 {
+                        EnableWindow(self.owner, 1);
+                    }
+                    if !self.dlg.is_null() && IsWindow(self.dlg) != 0 {
+                        RemovePropW(self.dlg, MODAL_PROP.as_ptr());
+                        DestroyWindow(self.dlg);
+                    }
+                    if self.re_enable_owner && !self.owner.is_null() && IsWindow(self.owner) != 0 {
+                        SetActiveWindow(self.owner);
+                    }
+                }
+            }
+        }
+        let re_enable_owner = !owner.is_null() && IsWindowEnabled(owner) != 0;
+        if re_enable_owner {
+            EnableWindow(owner, 0);
+        }
+        let _guard = ModalGuard {
+            dlg,
+            owner,
+            re_enable_owner,
+        };
+        SetPropW(
+            dlg,
+            MODAL_PROP.as_ptr(),
+            (&mut result as *mut Option<isize>).cast(),
+        );
+        if let Some(margin) = clamp_margin {
+            clamp_to_monitor_work_area(dlg, margin);
+        }
+        ShowWindow(dlg, SW_SHOW);
+        UpdateWindow(dlg);
+        let mut msg = MSG::default();
+        while result.is_none() && IsWindow(dlg) != 0 {
+            let ret = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+            if ret <= 0 {
+                if ret == 0 {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+                break;
+            }
+            if msg.hwnd == dlg && msg.message == WM_NULL {
+                continue;
+            }
+            if on_msg(dlg, &msg) {
+                continue;
+            }
+            if IsDialogMessageW(dlg, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        Ok(result.unwrap_or(0))
     }
 }
 
@@ -1689,6 +2034,24 @@ mod tests {
                 PANEL,
             );
             draw_listbox_row(&item, "Minimal HUD", Some("Look"), true);
+            draw_combo_item_badged(
+                &DRAWITEMSTRUCT {
+                    CtlType: ODT_COMBOBOX,
+                    itemState: ODS_COMBOBOXEDIT | ODS_FOCUS,
+                    ..item
+                },
+                Some(&long_label),
+                Some("Custom (12)"),
+            );
+            draw_combo_item_badged(
+                &DRAWITEMSTRUCT {
+                    CtlType: ODT_COMBOBOX,
+                    itemState: ODS_SELECTED,
+                    ..item
+                },
+                Some("Minimal HUD"),
+                Some("Look"),
+            );
             draw_button_styled_inner(
                 canvas.dc,
                 RECT {
@@ -1866,6 +2229,35 @@ mod tests {
             SendMessageW(edit, WM_LBUTTONDBLCLK, 1, pt);
             assert_eq!(counters.resets, 2);
             assert_eq!(counters.enters, 1);
+
+            // Drag move away clears pending double-click window so releasing and clicking elsewhere does not reset.
+            let far_pt = (150isize & 0xffff) | ((12isize & 0xffff) << 16);
+            SendMessageW(trk, WM_LBUTTONDOWN, 1, pt);
+            SendMessageW(trk, WM_MOUSEMOVE, 1, far_pt);
+            SendMessageW(trk, WM_LBUTTONUP, 0, far_pt);
+            SendMessageW(trk, WM_LBUTTONDOWN, 1, far_pt);
+            SendMessageW(trk, WM_LBUTTONUP, 0, far_pt);
+            assert_eq!(counters.resets, 2);
+
+            // Ctrl+Click resets immediately via MK_CONTROL without emitting post-reset WM_HSCROLL.
+            SendMessageW(trk, WM_LBUTTONDOWN, 0x0008 | 1, pt);
+            SendMessageW(trk, WM_LBUTTONUP, 0, pt);
+            assert_eq!(counters.resets, 3);
+            assert_eq!(counters.hscrolls_after_reset, 0);
+
+            // Mouse wheel + Shift fine-adjust step deterministically within trackbar range.
+            SendMessageW(trk, WM_USER + 7, 0, 0); // TBM_SETRANGEMIN = 0
+            SendMessageW(trk, WM_USER + 8, 1, 100); // TBM_SETRANGEMAX = 100
+            SendMessageW(trk, TBM_SETPOS_MSG, 1, 50);
+            SendMessageW(trk, WM_MOUSEWHEEL, (120i16 as u16 as usize) << 16, 0);
+            assert_eq!(SendMessageW(trk, TBM_GETPOS, 0, 0), 54);
+            SendMessageW(
+                trk,
+                WM_MOUSEWHEEL,
+                ((-120i16 as u16 as usize) << 16) | 0x0004, // MK_SHIFT -> fine 1-tick step
+                0,
+            );
+            assert_eq!(SendMessageW(trk, TBM_GETPOS, 0, 0), 53);
 
             if !tip.is_null() {
                 DestroyWindow(tip);

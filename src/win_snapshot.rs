@@ -3,6 +3,7 @@ use crate::{
     clipboard,
     preset_library::{self, Editor, Store},
     presets::{self, Preset},
+    style_editor,
     win_theme::{
         self, BG, ButtonKind, EDIT, EM_SETLIMITTEXT, EM_SETSEL, ERROR_BG, ERROR_BORDER, ERROR_TEXT,
         PANEL, PANEL_BORDER, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT, TEXT_MUTED, TEXT_PRIMARY,
@@ -28,7 +29,9 @@ use windows_sys::Win32::{
             CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
             OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         },
-        Input::KeyboardAndMouse::SetFocus,
+        Input::KeyboardAndMouse::{
+            GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+        },
         WindowsAndMessaging::*,
     },
 };
@@ -52,6 +55,7 @@ enum StatusKind {
 
 struct State {
     initial_json: String,
+    initial_preset: Option<Preset>,
     initial_name: String,
     result: Option<Preset>,
     status: String,
@@ -139,6 +143,31 @@ fn parse_editor_json(raw: &str) -> Result<Preset, String> {
 
 fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+unsafe fn update_live_validation(w: HWND, s: &mut State) {
+    let raw = unsafe { read_control_text(w, ID_JSON, 131072) };
+    match parse_editor_json(&raw) {
+        Ok(preset) => {
+            s.status = match &s.initial_preset {
+                Some(base) => match style_editor::preset_diff_count(base, &preset) {
+                    0 => "Valid schema-1 JSON · matches opened snapshot.".into(),
+                    1 => "Valid schema-1 JSON · 1 field changed vs opened snapshot.".into(),
+                    n => format!("Valid schema-1 JSON · {n} fields changed vs opened snapshot."),
+                },
+                None => "Valid schema-1 JSON · ready to apply, save, or promote.".into(),
+            };
+            s.status_kind = StatusKind::Info;
+        }
+        Err(e) => {
+            s.status = e;
+            s.status_kind = StatusKind::Error;
+        }
+    }
+    unsafe {
+        let rc = scale_rect(w, 16, 376, 608, 36);
+        InvalidateRect(w, &rc, 0);
+    }
 }
 
 unsafe fn choose_json_path(owner: HWND, save: bool) -> Result<Option<PathBuf>, String> {
@@ -247,7 +276,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     match catch_unwind(AssertUnwindSafe(|| unsafe { proc_inner(w, m, wp, lp) })) {
         Ok(v) => v,
         Err(_) => unsafe {
-            EndDialog(w, 0);
+            win_theme::end_modal_dialog(w, 0);
             1
         },
     }
@@ -264,22 +293,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             win_theme::apply_dark_chrome(w);
             let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HFONT;
             s.caption_font = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
-            s.mono_font = CreateFontW(
-                -13,
-                0,
-                0,
-                0,
-                FW_NORMAL as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                CLEARTYPE_QUALITY as u32,
-                FIXED_PITCH as u32,
-                wide("Consolas").as_ptr(),
-            );
+            s.mono_font = win_theme::derive_mono_font(base_font);
             let json_edit = child(
                 w,
                 "EDIT",
@@ -393,7 +407,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         };
         match m {
             WM_CLOSE => {
-                EndDialog(w, 0);
+                win_theme::end_modal_dialog(w, 0);
                 1
             }
             WM_ERASEBKGND => 1,
@@ -450,11 +464,15 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_COMMAND => {
                 let id = (wp & 0xffff) as i32;
                 let notify = (wp >> 16) as u32;
+                if id == ID_JSON && notify == EN_CHANGE {
+                    update_live_validation(w, &mut s);
+                    return 1;
+                }
                 if notify != BN_CLICKED {
                     return 0;
                 }
                 if id == ID_CLOSE {
-                    EndDialog(w, 0);
+                    win_theme::end_modal_dialog(w, 0);
                     return 1;
                 }
                 let raw = read_control_text(w, ID_JSON, 131072);
@@ -462,7 +480,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     1 => match parse_editor_json(&raw) {
                         Ok(preset) => {
                             s.result = Some(preset);
-                            EndDialog(w, 1);
+                            win_theme::end_modal_dialog(w, 1);
                         }
                         Err(e) => {
                             s.status = e;
@@ -592,11 +610,52 @@ fn dialog_template() -> Vec<u32> {
     out
 }
 
+unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
+    unsafe {
+        if msg.message != WM_KEYDOWN {
+            return false;
+        }
+        let wp = msg.wParam;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let focus = GetFocus();
+        if wp == VK_ESCAPE as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_CLOSE as usize, 0);
+            return true;
+        }
+        if (ctrl && wp == VK_RETURN as usize) || (ctrl && wp == b'S' as usize) {
+            PostMessageW(dlg, WM_COMMAND, 1, 0);
+            return true;
+        }
+        if wp == VK_RETURN as usize && !ctrl {
+            let name_hwnd = GetDlgItem(dlg, ID_NAME);
+            if !name_hwnd.is_null() && focus == name_hwnd {
+                PostMessageW(dlg, WM_COMMAND, ID_SAVE_PRESET as usize, 0);
+                return true;
+            }
+            if !focus.is_null() && !win_theme::is_edit_control(focus) {
+                let style = GetWindowLongPtrW(focus, GWL_STYLE);
+                if (style & 0xf) == BS_OWNERDRAW as isize {
+                    let cid = GetDlgCtrlID(focus);
+                    SendMessageW(
+                        dlg,
+                        WM_COMMAND,
+                        (cid as usize) | ((BN_CLICKED as usize) << 16),
+                        focus as isize,
+                    );
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 pub(crate) fn open(
     owner: HWND,
     initial_json: String,
     initial_notice: Option<(&str, bool)>,
 ) -> Result<Option<Preset>, String> {
+    let initial_preset = parse_editor_json(&initial_json).ok();
     let suggested_name = preset_library::path()
         .ok()
         .and_then(|p| Store::open(p, None).ok())
@@ -613,6 +672,7 @@ pub(crate) fn open(
     };
     let state = RefCell::new(State {
         initial_json,
+        initial_preset,
         initial_name: suggested_name,
         result: None,
         status,
@@ -623,20 +683,16 @@ pub(crate) fn open(
         caption_font: std::ptr::null_mut(),
     });
     let t = dialog_template();
-    let res = unsafe {
-        DialogBoxIndirectParamW(
-            GetModuleHandleW(std::ptr::null()),
-            t.as_ptr().cast(),
+    unsafe {
+        win_theme::run_modal_dialog(
+            &t,
             owner,
             Some(proc),
             &state as *const _ as isize,
+            Some(12),
+            |dlg, msg| handle_modal_key(dlg, msg),
         )
-    };
-    if res == -1 {
-        return Err(format!(
-            "Could not open snapshot dialog (Win32 {})",
-            unsafe { GetLastError() }
-        ));
+        .map_err(|err| format!("Could not open snapshot dialog (Win32 {err})"))?;
     }
     Ok(state.into_inner().result.take())
 }

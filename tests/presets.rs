@@ -205,3 +205,58 @@ fn rapid_sequential_saves_never_collide_on_pending_names() {
     assert_eq!(fs::read_dir(&p).unwrap().count(), 1);
     fs::remove_dir_all(p).unwrap();
 }
+
+#[test]
+fn utf8_bom_snapshot_and_four_state_promote_to_default_roundtrip() {
+    let base = std::env::temp_dir().join(format!("gt_wave2_presets_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let legacy = base.join("MyDefault.json");
+    let lib_path = base.join("Presets.json");
+
+    // 1. Empty store opens cleanly on factory baseline.
+    let empty_store =
+        glitchtrace::preset_library::Store::open(lib_path.clone(), Some(&legacy)).unwrap();
+    assert!(empty_store.library.presets.is_empty());
+
+    // 2. Custom edit -> BOM-prefixed JSON import parses cleanly.
+    let mut edited = glitchtrace::presets::Preset {
+        custom_text: "BOM Test".into(),
+        ..Default::default()
+    };
+    glitchtrace::style_editor::set(
+        &mut edited,
+        glitchtrace::params::Params::LineWidth,
+        glitchtrace::controls::Value::Number(14.25),
+    )
+    .unwrap();
+    let mut bom_json = b"\xEF\xBB\xBF".to_vec();
+    bom_json.extend_from_slice(edited.to_json().unwrap().as_bytes());
+    let imported = glitchtrace::presets::Preset::from_json(&bom_json).unwrap();
+    assert!(glitchtrace::controls::same_values(&edited, &imported));
+    assert_eq!(imported.custom_text, "BOM Test");
+
+    // 3. Promote imported snapshot to My Default, verify reload retains exact values.
+    glitchtrace::presets::save(&legacy, &imported).unwrap();
+    let loaded_def = glitchtrace::presets::load(&legacy).unwrap().unwrap();
+    assert!(glitchtrace::controls::same_values(&edited, &loaded_def));
+
+    // 4. Resetting clears override without corrupting user library.
+    let mut editor = glitchtrace::preset_library::Editor::new(
+        glitchtrace::preset_library::Store::open(lib_path.clone(), Some(&legacy)).unwrap(),
+    );
+    editor
+        .change(|lib| lib.add("User Override", edited.clone()))
+        .unwrap();
+    glitchtrace::presets::clear(&legacy).unwrap();
+    assert!(glitchtrace::presets::load(&legacy).unwrap().is_none());
+    let reloaded = glitchtrace::preset_library::Store::open(lib_path, None).unwrap();
+    assert_eq!(reloaded.library.presets.len(), 2);
+    assert_eq!(reloaded.library.presets[1].name, "User Override");
+    assert!(glitchtrace::controls::same_values(
+        &reloaded.library.presets[1].preset,
+        &edited
+    ));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

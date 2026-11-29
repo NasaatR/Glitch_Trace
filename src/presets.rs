@@ -133,8 +133,9 @@ impl Preset {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("Settings file is too large".into());
         }
+        let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
         let mut result: Self =
-            serde_json::from_slice(bytes).map_err(|e| format!("Invalid settings: {e}"))?;
+            serde_json::from_slice(clean).map_err(|e| format!("Invalid settings: {e}"))?;
         result.validate()?;
         result.settings.label_mode = result.label_content.index();
         result.settings.custom_text = result.custom_text.clone();

@@ -19,7 +19,10 @@ use windows_sys::Win32::{
             DRAWITEMSTRUCT,
             Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW},
         },
-        Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture},
+        Input::KeyboardAndMouse::{
+            GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
+            VK_MENU, VK_RETURN,
+        },
         WindowsAndMessaging::*,
     },
 };
@@ -30,6 +33,7 @@ const ID_R: i32 = 101;
 const ID_G: i32 = 102;
 const ID_B: i32 = 103;
 const ID_SYS: i32 = 110;
+const ID_REVERT: i32 = 111;
 
 const QUICK_SWATCHES: [[u8; 3]; 12] = [
     [255, 255, 255],
@@ -177,14 +181,28 @@ unsafe fn child(w: HWND, class: &str, title: &str, id: i32, r: [i32; 4], style: 
     }
 }
 
-unsafe fn sync_edits(w: HWND, s: &mut State) {
+unsafe fn sync_edits_except(w: HWND, s: &mut State, skip_id: Option<i32>) {
     unsafe {
         s.sync = true;
-        SetDlgItemTextW(w, ID_HEX, wide(&format_hex(s.current)).as_ptr());
-        SetDlgItemTextW(w, ID_R, wide(&s.current[0].to_string()).as_ptr());
-        SetDlgItemTextW(w, ID_G, wide(&s.current[1].to_string()).as_ptr());
-        SetDlgItemTextW(w, ID_B, wide(&s.current[2].to_string()).as_ptr());
+        if skip_id != Some(ID_HEX) {
+            SetDlgItemTextW(w, ID_HEX, wide(&format_hex(s.current)).as_ptr());
+        }
+        if skip_id != Some(ID_R) {
+            SetDlgItemTextW(w, ID_R, wide(&s.current[0].to_string()).as_ptr());
+        }
+        if skip_id != Some(ID_G) {
+            SetDlgItemTextW(w, ID_G, wide(&s.current[1].to_string()).as_ptr());
+        }
+        if skip_id != Some(ID_B) {
+            SetDlgItemTextW(w, ID_B, wide(&s.current[2].to_string()).as_ptr());
+        }
         s.sync = false;
+    }
+}
+
+unsafe fn sync_edits(w: HWND, s: &mut State) {
+    unsafe {
+        sync_edits_except(w, s, None);
     }
 }
 
@@ -224,6 +242,29 @@ fn update_from_hue_point(s: &mut State, r: RECT, y: i32) {
     s.current = hsv_to_rgb(s.h, s.s, s.v);
     s.sv_hue = s.h;
     render_sv_bgra(s.h, 192, 192, &mut s.sv_bits);
+}
+
+unsafe fn preview_typing_field(w: HWND, s: &mut State, id: i32) {
+    unsafe {
+        if id == ID_HEX {
+            if let Some(rgb) = parse_hex_or_rgb(&read_edit_string(w, ID_HEX)) {
+                set_rgb(s, rgb);
+                sync_edits_except(w, s, Some(ID_HEX));
+                InvalidateRect(w, std::ptr::null(), 0);
+            }
+        } else if (ID_R..=ID_B).contains(&id) {
+            let mut rgb = s.current;
+            let idx = (id - ID_R) as usize;
+            if let Ok(v) = read_edit_string(w, id).trim().parse::<u16>()
+                && v <= 255
+            {
+                rgb[idx] = v as u8;
+                set_rgb(s, rgb);
+                sync_edits_except(w, s, Some(id));
+                InvalidateRect(w, std::ptr::null(), 0);
+            }
+        }
+    }
 }
 
 unsafe fn commit_text_field(w: HWND, s: &mut State, id: i32) {
@@ -430,6 +471,20 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
             win_theme::rounded_rect(dc, sr, 5, pack(c), Some(border));
         }
 
+        let hsv_line = format!(
+            "HSV  {}°  {}%  {}%  ·  Before reverts",
+            s.h.round() as i32,
+            (s.s * 100.0).round() as i32,
+            (s.v * 100.0).round() as i32
+        );
+        win_theme::draw_text(
+            dc,
+            scale_rect_win(w, 14, 276, 180, 28),
+            &hsv_line,
+            TEXT_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
         if !old_font.is_null() {
             SelectObject(dc, old_font);
         }
@@ -463,7 +518,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     match catch_unwind(AssertUnwindSafe(|| unsafe { proc_inner(w, m, wp, lp) })) {
         Ok(v) => v,
         Err(_) => unsafe {
-            EndDialog(w, 2);
+            win_theme::end_modal_dialog(w, 2);
             1
         },
     }
@@ -533,7 +588,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         };
         match m {
             WM_CLOSE => {
-                EndDialog(w, 2);
+                win_theme::end_modal_dialog(w, 2);
                 1
             }
             WM_ERASEBKGND => 1,
@@ -665,7 +720,14 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 if id == 2 {
-                    EndDialog(w, 2);
+                    win_theme::end_modal_dialog(w, 2);
+                    return 1;
+                }
+                if id == ID_REVERT {
+                    let init = s.initial;
+                    set_rgb(&mut s, init);
+                    sync_edits(w, &mut s);
+                    InvalidateRect(w, std::ptr::null(), 0);
                     return 1;
                 }
                 if id == 1 {
@@ -676,7 +738,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                     }
                     s.result = Some(s.current);
-                    EndDialog(w, 1);
+                    win_theme::end_modal_dialog(w, 1);
+                    return 1;
+                }
+                if notify == EN_CHANGE && (ID_HEX..=ID_B).contains(&id) {
+                    preview_typing_field(w, &mut s, id);
                     return 1;
                 }
                 if notify == EN_KILLFOCUS && (ID_HEX..=ID_B).contains(&id) {
@@ -712,11 +778,52 @@ fn dialog_template() -> Vec<u32> {
     out
 }
 
+unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
+    unsafe {
+        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+            return false;
+        }
+        let wp = msg.wParam;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let alt = GetKeyState(VK_MENU as i32) < 0;
+        if wp == VK_ESCAPE as usize {
+            PostMessageW(dlg, WM_COMMAND, 2, 0);
+            return true;
+        }
+        if (ctrl || alt) && wp == b'R' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_REVERT as usize, 0);
+            return true;
+        }
+        if wp == VK_RETURN as usize {
+            if ctrl {
+                PostMessageW(dlg, WM_COMMAND, 1, 0);
+                return true;
+            }
+            let focus = GetFocus();
+            if !focus.is_null() && !win_theme::is_edit_control(focus) {
+                let style = GetWindowLongPtrW(focus, GWL_STYLE);
+                if (style & 0xf) == BS_OWNERDRAW as isize {
+                    let cid = GetDlgCtrlID(focus);
+                    SendMessageW(
+                        dlg,
+                        WM_COMMAND,
+                        (cid as usize) | ((BN_CLICKED as usize) << 16),
+                        focus as isize,
+                    );
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 pub(crate) fn pick(
     owner: HWND,
     anchor: Option<RECT>,
     initial: [u8; 3],
 ) -> Result<Option<[u8; 3]>, String> {
+    let clamp = if anchor.is_some() { None } else { Some(12) };
     let state = RefCell::new(State {
         initial,
         current: initial,
@@ -735,19 +842,16 @@ pub(crate) fn pick(
         caption_font: std::ptr::null_mut(),
     });
     let t = dialog_template();
-    let res = unsafe {
-        DialogBoxIndirectParamW(
-            GetModuleHandleW(std::ptr::null()),
-            t.as_ptr().cast(),
+    unsafe {
+        win_theme::run_modal_dialog(
+            &t,
             owner,
             Some(proc),
             &state as *const _ as isize,
+            clamp,
+            |dlg, msg| handle_modal_key(dlg, msg),
         )
-    };
-    if res == -1 {
-        return Err(format!("Could not open color picker (Win32 {})", unsafe {
-            GetLastError()
-        }));
+        .map_err(|err| format!("Could not open color picker (Win32 {err})"))?;
     }
     Ok(state.into_inner().result)
 }

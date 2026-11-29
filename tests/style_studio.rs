@@ -213,3 +213,76 @@ fn segmented_vs_dropdown_semantics_resets_history_and_arrow_controls_work() {
         }
     }
 }
+
+#[test]
+fn extreme_bounds_all_zeros_and_sub_hundredth_precision_roundtrip_safely() {
+    use glitchtrace::{controls::Value, presets::Preset, style_editor};
+
+    let mut min_preset = Preset::default();
+    let mut max_preset = Preset::default();
+    let mut zero_preset = Preset::default();
+
+    for page in 0..style_editor::PAGES.len() {
+        for field in style_editor::fields(page) {
+            match field.kind {
+                style_editor::Kind::Toggle => {
+                    style_editor::set(&mut min_preset, field.id, Value::Toggle(false)).unwrap();
+                    style_editor::set(&mut max_preset, field.id, Value::Toggle(true)).unwrap();
+                    style_editor::set(&mut zero_preset, field.id, Value::Toggle(false)).unwrap();
+                }
+                style_editor::Kind::Number(_, _, _) => {
+                    let (min, max) = style_editor::field_bounds(field.id).unwrap();
+                    style_editor::set(&mut min_preset, field.id, Value::Number(min)).unwrap();
+                    style_editor::set(&mut max_preset, field.id, Value::Number(max)).unwrap();
+                    if min <= 0.0 && 0.0 <= max {
+                        style_editor::set(&mut zero_preset, field.id, Value::Number(0.0)).unwrap();
+                    }
+                }
+                style_editor::Kind::Choice(opts) => {
+                    style_editor::set(&mut max_preset, field.id, Value::Popup(opts.len() as i32))
+                        .unwrap();
+                }
+                style_editor::Kind::Color => {
+                    style_editor::set(&mut min_preset, field.id, Value::Color([0, 0, 0])).unwrap();
+                    style_editor::set(&mut max_preset, field.id, Value::Color([255, 255, 255]))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    for candidate in [&min_preset, &max_preset, &zero_preset] {
+        candidate.validate().unwrap();
+        let json = candidate.to_json().unwrap();
+        let back = Preset::from_json(json.as_bytes()).unwrap();
+        assert!(glitchtrace::controls::same_values(candidate, &back));
+    }
+
+    // Sub-0.01 precision values remain exact across preset roundtrip.
+    let mut fine = Preset::default();
+    style_editor::set(
+        &mut fine,
+        glitchtrace::params::Params::TextScale,
+        Value::Number(0.125),
+    )
+    .unwrap();
+    style_editor::set(
+        &mut fine,
+        glitchtrace::params::Params::VelocityScale,
+        Value::Number(0.015),
+    )
+    .unwrap();
+    let fine_json = fine.to_json().unwrap();
+    let fine_back = Preset::from_json(fine_json.as_bytes()).unwrap();
+    assert_eq!(
+        style_editor::get(&fine_back, glitchtrace::params::Params::TextScale),
+        Value::Number(0.125)
+    );
+    match style_editor::get(&fine_back, glitchtrace::params::Params::VelocityScale) {
+        Value::Number(v) => {
+            assert!((v - 0.015).abs() < 1e-6);
+            assert_eq!(style_editor::format_number(v), "0.015");
+        }
+        other => panic!("Unexpected VelocityScale value: {other:?}"),
+    }
+}

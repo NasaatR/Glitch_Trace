@@ -2,7 +2,9 @@
 use crate::{
     controls::{self, Value},
     params::Params,
-    presets::{LabelContent, Preset},
+    preset_library::{self, FACTORY_NAME, Library, Store},
+    presets::{self, LabelContent, Preset},
+    text_looks,
 };
 
 #[derive(Clone, Copy)]
@@ -79,11 +81,10 @@ impl Field {
             Value::Toggle(true) => "On".into(),
             Value::Toggle(false) => "Off".into(),
             Value::Number(v) => {
-                let s = format!("{v:.2}");
-                let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                let trimmed = format_number(v);
                 let unit = self.unit();
                 if unit.is_empty() {
-                    trimmed.to_owned()
+                    trimmed
                 } else {
                     format!("{trimmed}{unit}")
                 }
@@ -98,6 +99,43 @@ impl Field {
             },
             Value::Color(c) => format_hex(c),
         }
+    }
+}
+
+/// Canonical allowed domain bounds for numeric Style Studio controls (including extended range beyond slider rails).
+pub const fn field_bounds(id: Params) -> Option<(f64, f64)> {
+    use Params::*;
+    match id {
+        TextScale => Some((0.1, 20.0)),
+        LabelOpacity
+        | LabelBackgroundOpacity
+        | FillOpacity
+        | BoxGapSize
+        | LineOpacity
+        | TrailOpacity => Some((0.0, 100.0)),
+        LabelOffsetX => Some((-2000.0, 2000.0)),
+        TextOffset => Some((-1000.0, 1000.0)),
+        LabelPaddingX | LabelPaddingY | LabelRadius | MarkerSize | DashLength | GapLength
+        | ArrowSize => Some((0.0, 1000.0)),
+        LabelStyleWidth | TrailFade => Some((0.25, 4.0)),
+        LabelTracking | TrailWidth => Some((0.0, 20.0)),
+        BorderWidth | MarkerWidth | LineWidth => Some((0.0, 100.0)),
+        Curvature => Some((-1.0, 1.0)),
+        ArrowAngle => Some((1.0, 89.0)),
+        VelocityScale => Some((0.01, 2.0)),
+        _ => None,
+    }
+}
+
+/// Formats numbers up to 3 decimals without trailing zeros or `-0`.
+pub fn format_number(v: f64) -> String {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let s = format!("{v:.3}");
+    let out = s.trim_end_matches('0').trim_end_matches('.');
+    if out == "-0" || out.is_empty() {
+        "0".to_owned()
+    } else {
+        out.to_owned()
     }
 }
 
@@ -271,7 +309,26 @@ pub fn set(p: &mut Preset, id: Params, value: Value) -> Result<(), String> {
             if !v.is_finite() {
                 return Err("Enter a finite number".into());
             }
-            let v = v as f32;
+            if let Some((lo, hi)) = field_bounds(id)
+                && (v < lo || v > hi)
+            {
+                let unit = fields(0)
+                    .into_iter()
+                    .chain(fields(1))
+                    .chain(fields(2))
+                    .chain(fields(3))
+                    .chain(fields(4))
+                    .chain(fields(5))
+                    .find(|f| f.id == id)
+                    .map_or("", Field::unit);
+                return Err(format!(
+                    "Enter {}..={}{}",
+                    format_number(lo),
+                    format_number(hi),
+                    unit
+                ));
+            }
+            let v = if v == 0.0 { 0.0 } else { v as f32 };
             match id {
                 TextScale => s.text_scale = v,
                 LabelOpacity => s.typography.opacity = v / 100.,
@@ -403,33 +460,181 @@ pub fn page_diff_count(a: &Preset, b: &Preset, page: usize) -> usize {
             (x, y) => x != y,
         })
         .count();
-    if page == 0
-        && (a.settings.typography.font_family != b.settings.typography.font_family
-            || a.settings.typography.system_font != b.settings.typography.system_font)
-    {
+    if page == 0 {
+        if a.settings.typography.font_family != b.settings.typography.font_family
+            || a.settings.typography.system_font != b.settings.typography.system_font
+        {
+            count += 1;
+        }
+        if a.custom_text != b.custom_text {
+            count += 1;
+        }
+        if a.text_template != b.text_template {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Counts total semantic differences across all 83 controls and raw text/font properties.
+pub fn preset_diff_count(a: &Preset, b: &Preset) -> usize {
+    let mut count = controls::values(a)
+        .into_iter()
+        .zip(controls::values(b))
+        .filter(|((_, x), (_, y))| match (x, y) {
+            (Value::Number(u), Value::Number(v)) => (u - v).abs() > 1e-4,
+            (u, v) => u != v,
+        })
+        .count();
+    if a.custom_text != b.custom_text {
+        count += 1;
+    }
+    if a.text_template != b.text_template {
+        count += 1;
+    }
+    if a.settings.typography.font_family != b.settings.typography.font_family {
         count += 1;
     }
     count
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetSource {
+    Factory,
+    MyDefault,
+    TextLook(usize),
+    Saved { id: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct PresetEntry {
+    pub source: PresetSource,
+    pub name: String,
+    pub badge: &'static str,
+    pub preset: Option<Preset>,
+}
+
+/// Builds the ordered Style Studio preset catalog (`Factory`, `My Default`, `Text Looks`, and saved library).
+pub fn catalog(my_default: Option<Preset>, library: &Library) -> Vec<PresetEntry> {
+    let mut entries = vec![PresetEntry {
+        source: PresetSource::Factory,
+        name: FACTORY_NAME.into(),
+        badge: "Factory",
+        preset: Some(Preset::default()),
+    }];
+    if let Some(def) = my_default {
+        entries.push(PresetEntry {
+            source: PresetSource::MyDefault,
+            name: "My Default".into(),
+            badge: "Default",
+            preset: Some(def),
+        });
+    }
+    for (idx, &name) in text_looks::NAMES.iter().enumerate() {
+        entries.push(PresetEntry {
+            source: PresetSource::TextLook(idx),
+            name: name.into(),
+            badge: "Look",
+            preset: None,
+        });
+    }
+    for saved in &library.presets {
+        entries.push(PresetEntry {
+            source: PresetSource::Saved {
+                id: saved.id.clone(),
+            },
+            name: saved.name.clone(),
+            badge: "Saved",
+            preset: Some(saved.preset.clone()),
+        });
+    }
+    entries
+}
+
+/// Loads user `MyDefault.json` and `Presets.json` safely without throwing on absent files.
+pub fn load_catalog() -> Vec<PresetEntry> {
+    let my_default = presets::default_path()
+        .ok()
+        .and_then(|p| presets::load(&p).ok().flatten());
+    let library = preset_library::path()
+        .ok()
+        .and_then(|p| Store::open(p, None).ok())
+        .map(|s| s.library)
+        .unwrap_or_default();
+    catalog(my_default, &library)
+}
+
+/// Applies a catalog entry over `current` (`TextLook` preserves detection/geometry; others load the full snapshot).
+pub fn apply_catalog_entry(entry: &PresetEntry, current: &Preset) -> Result<Preset, String> {
+    match &entry.source {
+        PresetSource::TextLook(idx) => {
+            let next = text_looks::apply(current, *idx).ok_or("Invalid text look")?;
+            next.validate()?;
+            Ok(next)
+        }
+        _ => {
+            let next = entry
+                .preset
+                .clone()
+                .ok_or_else(|| "Preset payload is unavailable".to_owned())?;
+            next.validate()?;
+            Ok(next)
+        }
+    }
+}
+
+/// Finds the matching full-preset catalog index (Factory, My Default, or Saved) for `draft`.
+pub fn matching_catalog_index(entries: &[PresetEntry], draft: &Preset) -> Option<usize> {
+    entries.iter().position(|e| {
+        e.preset
+            .as_ref()
+            .is_some_and(|p| controls::same_values(p, draft))
+    })
+}
+
+/// Steps cleanly through catalog indices with wrap-around for Prev/Next audition buttons.
+pub fn step_catalog_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let next = match current {
+        Some(idx) => (idx as isize + delta).rem_euclid(len as isize) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                len - 1
+            }
+        }
+    };
+    Some(next)
 }
 
 pub fn format_hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-/// Parses `#RRGGBB`, `RRGGBB`, `#RGB`, `RGB`, or `R, G, B` / `R G B` into `[u8; 3]`.
+/// Parses `#RRGGBB`, `RRGGBB`, `0xRRGGBB`, `#RGB`, `RGB`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `R,G,B`, or float `0.0..=1.0` triplets into `[u8; 3]`.
 pub fn parse_hex_or_rgb(raw: &str) -> Option<[u8; 3]> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    let hex_cand = trimmed
+        .strip_prefix('#')
+        .or_else(|| trimmed.strip_prefix("0x"))
+        .or_else(|| trimmed.strip_prefix("0X"));
+    let hex = hex_cand.unwrap_or(trimmed);
     if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
         let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
         return Some([r, g, b]);
     }
-    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex_cand.is_none_or(|_| trimmed.starts_with('#'))
+        && hex.len() == 3
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         let mut out = [0u8; 3];
         for (i, ch) in hex.as_bytes().iter().enumerate() {
             let nib = u8::from_str_radix(std::str::from_utf8(&[*ch]).ok()?, 16).ok()?;
@@ -438,11 +643,47 @@ pub fn parse_hex_or_rgb(raw: &str) -> Option<[u8; 3]> {
         return Some(out);
     }
     if !trimmed.starts_with('#') {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(inner) = lower
+            .strip_prefix("rgba(")
+            .or_else(|| lower.strip_prefix("rgb("))
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let parts: Vec<&str> = inner
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|p| !p.is_empty())
+                .collect();
+            let expect = if lower.starts_with("rgba(") { 4 } else { 3 };
+            if parts.len() == expect {
+                if expect == 4 {
+                    let a = parts[3].parse::<f64>().ok()?;
+                    if !a.is_finite() || a < 0.0 {
+                        return None;
+                    }
+                }
+                let r = parts[0].parse::<u8>().ok()?;
+                let g = parts[1].parse::<u8>().ok()?;
+                let b = parts[2].parse::<u8>().ok()?;
+                return Some([r, g, b]);
+            }
+            return None;
+        }
         let parts: Vec<&str> = trimmed
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|p| !p.is_empty())
             .collect();
         if parts.len() == 3 {
+            if parts.iter().any(|p| p.contains('.')) {
+                let mut out = [0u8; 3];
+                for (i, part) in parts.iter().enumerate() {
+                    let v = part.parse::<f64>().ok()?;
+                    if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                        return None;
+                    }
+                    out[i] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+                return Some(out);
+            }
             let r = parts[0].parse::<u8>().ok()?;
             let g = parts[1].parse::<u8>().ok()?;
             let b = parts[2].parse::<u8>().ok()?;
@@ -561,7 +802,8 @@ impl HistoryStack {
 
 pub fn dialog_template() -> Vec<u32> {
     let mut b = Vec::<u8>::new();
-    b.extend(0x80c8_08c0u32.to_le_bytes());
+    // WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | DS_CENTER | DS_MODALFRAME | DS_SETFONT
+    b.extend(0x80cd_08c0u32.to_le_bytes());
     b.extend(0u32.to_le_bytes());
     b.extend(0u16.to_le_bytes());
     for n in [0u16, 0, 700, 375, 0, 0] {
@@ -661,5 +903,120 @@ mod tests {
         assert!(stack.can_redo());
         let r = stack.redo(&u).unwrap();
         assert_eq!(get(&r, Params::LineWidth), Value::Number(6.5));
+    }
+
+    #[test]
+    fn field_bounds_formatting_and_extended_color_inputs_are_exact() {
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(0.0), "0");
+        assert_eq!(format_number(0.125), "0.125");
+        assert_eq!(format_number(2.500), "2.5");
+
+        assert_eq!(parse_hex_or_rgb("0x1a2b3c"), Some([0x1a, 0x2b, 0x3c]));
+        assert_eq!(parse_hex_or_rgb("0XFF00AA"), Some([0xff, 0x00, 0xaa]));
+        assert_eq!(parse_hex_or_rgb("rgb(10, 20, 30)"), Some([10, 20, 30]));
+        assert_eq!(
+            parse_hex_or_rgb("rgba(10, 20, 30, 0.5)"),
+            Some([10, 20, 30])
+        );
+        assert_eq!(parse_hex_or_rgb("rgba(10, 20, 30, -0.1)"), None);
+        assert_eq!(parse_hex_or_rgb("0.5, 0.0, 1.0"), Some([128, 0, 255]));
+        assert_eq!(parse_hex_or_rgb("1.2, 0.0, 0.0"), None);
+
+        let mut p = Preset::default();
+        let mut checked_numeric = 0usize;
+        for page in 0..PAGES.len() {
+            for field in fields(page) {
+                if let Kind::Number(_, _, _) = field.kind {
+                    checked_numeric += 1;
+                    let (min, max) = field_bounds(field.id)
+                        .unwrap_or_else(|| panic!("Missing field_bounds for {:?}", field.id));
+                    assert!(
+                        set(&mut p, field.id, Value::Number(min)).is_ok(),
+                        "min {min} failed for {:?}",
+                        field.id
+                    );
+                    assert!(
+                        set(&mut p, field.id, Value::Number(max)).is_ok(),
+                        "max {max} failed for {:?}",
+                        field.id
+                    );
+                    if min <= 0.0 && 0.0 <= max {
+                        set(&mut p, field.id, Value::Number(-0.0)).unwrap();
+                        if let Value::Number(stored) = get(&p, field.id) {
+                            assert!(!stored.is_sign_negative(), "-0 leaked into {:?}", field.id);
+                        }
+                    }
+                    let below = if min <= 0.0 { min - 1.0 } else { min - 0.01 };
+                    assert!(set(&mut p, field.id, Value::Number(below)).is_err());
+                    assert!(set(&mut p, field.id, Value::Number(max + 1.0)).is_err());
+                    assert!(set(&mut p, field.id, Value::Number(f64::NAN)).is_err());
+                }
+            }
+        }
+        assert_eq!(checked_numeric, 26);
+    }
+
+    #[test]
+    fn preset_catalog_switching_stepping_and_diff_counting_work_cleanly() {
+        let mut lib = Library::default();
+        let mut custom = Preset {
+            custom_text: "WAVE2".into(),
+            text_template: "{index}:{speed:1}".into(),
+            ..Default::default()
+        };
+        set(&mut custom, Params::BorderWidth, Value::Number(24.0)).unwrap();
+        let saved_id = lib.add("Neon Trace", custom.clone()).unwrap();
+
+        let my_def = Preset::default();
+        let entries = catalog(Some(my_def), &lib);
+        assert_eq!(entries[0].badge, "Factory");
+        assert_eq!(entries[1].badge, "Default");
+        assert_eq!(entries[2].badge, "Look");
+        assert_eq!(entries.last().unwrap().badge, "Saved");
+        assert_eq!(
+            entries.last().unwrap().source,
+            PresetSource::Saved { id: saved_id }
+        );
+
+        let def = Preset::default();
+        assert_eq!(matching_catalog_index(&entries, &def), Some(0));
+        assert_eq!(preset_diff_count(&def, &custom), 3);
+        assert!(page_diff_count(&def, &custom, 0) >= 2);
+
+        let mut modified = custom.clone();
+        set(&mut modified, Params::Boxes, Value::Toggle(false)).unwrap();
+        assert_eq!(matching_catalog_index(&entries, &modified), None);
+
+        // TextLook keeps geometry/detection + raw custom strings intact.
+        let look = entries
+            .iter()
+            .find(|e| matches!(e.source, PresetSource::TextLook(_)))
+            .unwrap();
+        let looked = apply_catalog_entry(look, &modified).unwrap();
+        assert_eq!(looked.custom_text, "WAVE2");
+        assert_eq!(looked.text_template, "{index}:{speed:1}");
+        assert_eq!(get(&looked, Params::Boxes), Value::Toggle(false));
+        assert_eq!(get(&looked, Params::BorderWidth), Value::Number(24.0));
+
+        assert_eq!(
+            step_catalog_index(Some(0), entries.len(), -1),
+            Some(entries.len() - 1)
+        );
+        assert_eq!(
+            step_catalog_index(Some(entries.len() - 1), entries.len(), 1),
+            Some(0)
+        );
+        assert_eq!(
+            step_catalog_index(None, entries.len(), -1),
+            Some(entries.len() - 1)
+        );
+        assert_eq!(step_catalog_index(None, entries.len(), 1), Some(0));
+        assert_eq!(step_catalog_index(None, 0, 1), None);
+
+        let tpl = dialog_template();
+        let style = u32::from_le_bytes(tpl[0].to_le_bytes());
+        assert_ne!(style & 0x0004_0000, 0); // WS_THICKFRAME
+        assert_ne!(style & 0x0001_0000, 0); // WS_MAXIMIZEBOX
     }
 }

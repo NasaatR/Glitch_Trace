@@ -21,9 +21,13 @@ use windows_sys::Win32::{
     Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, HDC, SetBkColor, SetTextColor},
     UI::{
         Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT},
+        Input::KeyboardAndMouse::{
+            GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN,
+        },
         WindowsAndMessaging::{
-            BS_OWNERDRAW, GWL_STYLE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
-            WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_MEASUREITEM,
+            BN_CLICKED, BS_OWNERDRAW, GWL_STYLE, GetDlgCtrlID, MSG, PostMessageW, SendMessageW,
+            WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+            WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_MEASUREITEM,
         },
     },
 };
@@ -47,15 +51,7 @@ struct Row {
 
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn DialogBoxIndirectParamW(
-        instance: H,
-        template: *const c_void,
-        owner: H,
-        proc: Option<unsafe extern "system" fn(H, u32, usize, isize) -> isize>,
-        param: isize,
-    ) -> isize;
     fn GetActiveWindow() -> H;
-    fn EndDialog(dialog: H, result: isize) -> i32;
     fn SetWindowLongPtrW(window: H, index: i32, value: isize) -> isize;
     fn GetWindowLongPtrW(window: H, index: i32) -> isize;
     fn SendDlgItemMessageW(window: H, id: i32, message: u32, w: usize, l: isize) -> isize;
@@ -65,10 +61,6 @@ unsafe extern "system" {
     fn EnableWindow(window: H, enabled: i32) -> i32;
     fn GetFocus() -> H;
     fn InvalidateRect(window: H, rect: *const c_void, erase: i32) -> i32;
-}
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetLastError() -> u32;
 }
 
 fn text(window: H, id: i32, value: &str) {
@@ -231,11 +223,19 @@ impl State {
                 i32::from(self.editor.can_undo()),
             );
             let has_sel = i32::from(self.selected_row(window).is_some());
-            for control in [COPY, SET_DEFAULT, SNAPSHOT, 1] {
+            for control in [COPY, DUPLICATE, SET_DEFAULT, SNAPSHOT, 1] {
                 EnableWindow(GetDlgItem(window, control as i32), has_sel);
             }
         }
-        text(window, STATUS, &self.status);
+        if self.visible_rows.is_empty() && !read_text(window, SEARCH, 64).trim().is_empty() {
+            text(
+                window,
+                STATUS,
+                "No matching presets. Clear filter to see all presets.",
+            );
+        } else {
+            text(window, STATUS, &self.status);
+        }
     }
 
     fn refresh(&mut self, window: H, selected: Option<&str>) {
@@ -472,7 +472,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             return 1;
         }
         if message == 0x0010 {
-            EndDialog(window, 0);
+            win_theme::end_modal_dialog(window as HWND, 0);
             return 1;
         }
         let ptr = GetWindowLongPtrW(window, -21) as *mut State;
@@ -507,7 +507,8 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             WM_MEASUREITEM => {
                 let mis = &mut *(l as *mut MEASUREITEMSTRUCT);
                 if mis.CtlType == ODT_LISTBOX {
-                    mis.itemHeight = 22;
+                    mis.itemHeight =
+                        (win_theme::font_line_height(window as HWND) + 6).max(22) as u32;
                     return 1;
                 }
                 return 0;
@@ -550,7 +551,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
         }
         let state = &mut *ptr;
         if id == 2 {
-            EndDialog(window, 0);
+            win_theme::end_modal_dialog(window as HWND, 0);
             return 1;
         }
         if id == SEARCH as usize && notification == 0x0300 {
@@ -579,7 +580,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             }) {
                 Ok(p) => {
                     state.result = Some(p);
-                    EndDialog(window, 1);
+                    win_theme::end_modal_dialog(window as HWND, 1);
                 }
                 Err(e) => {
                     state.status = e;
@@ -616,13 +617,72 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                         .into(),
                 );
             }
-            EndDialog(window, 0);
+            win_theme::end_modal_dialog(window as HWND, 0);
             1
         },
     }
 }
 
+unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
+    unsafe {
+        if msg.message != WM_KEYDOWN {
+            return false;
+        }
+        let wp = msg.wParam;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let focus = GetFocus();
+        let search = GetDlgItem(dlg, SEARCH);
+        let list = GetDlgItem(dlg, LIST);
+
+        if wp == VK_ESCAPE as usize {
+            PostMessageW(dlg, WM_COMMAND, 2, 0);
+            return true;
+        }
+        if ctrl && wp == b'F' as usize && !search.is_null() {
+            SetFocus(search);
+            SendMessageW(search, win_theme::EM_SETSEL, 0, -1);
+            return true;
+        }
+        if ctrl && wp == b'Z' as usize {
+            if win_theme::is_edit_control(focus)
+                && SendMessageW(focus, win_theme::EM_CANUNDO, 0, 0) != 0
+            {
+                return false;
+            }
+            PostMessageW(dlg, WM_COMMAND, UNDO, 0);
+            return true;
+        }
+        if (wp == VK_RETURN as usize || wp == VK_DOWN as usize)
+            && !search.is_null()
+            && focus == search
+        {
+            if !list.is_null() {
+                SetFocus(list);
+            }
+            return true;
+        }
+        if wp == VK_RETURN as usize && !focus.is_null() && !win_theme::is_edit_control(focus) {
+            let style = GetWindowLongPtrW(focus, GWL_STYLE);
+            if (style & 0xf) == BS_OWNERDRAW as isize {
+                let cid = GetDlgCtrlID(focus);
+                SendMessageW(
+                    dlg,
+                    WM_COMMAND,
+                    (cid as usize) | ((BN_CLICKED as usize) << 16),
+                    focus as isize,
+                );
+                return true;
+            }
+        }
+        false
+    }
+}
+
 pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
+    manage_with_owner(current, unsafe { GetActiveWindow() } as HWND)
+}
+
+pub(crate) fn manage_with_owner(current: Preset, owner: HWND) -> Result<Option<Preset>, String> {
     current.validate()?;
     let legacy = presets::default_path()?;
     let my_default = presets::load(&legacy).ok().flatten();
@@ -634,7 +694,7 @@ pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
         .find(|p| crate::controls::same_values(&p.preset, &current))
         .map(|p| p.id.clone());
     let status = store.notice.clone().unwrap_or_else(|| {
-        "Text Looks change text only. Built-ins are read-only. Apply closes this window.".into()
+        "Ctrl+F Filter · Text Looks change text only · Built-ins are read-only.".into()
     });
     let mut state = State {
         editor: Editor::new(store),
@@ -652,19 +712,16 @@ pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
         status_hwnd: std::ptr::null_mut(),
     };
     let template = dialog_template::presets();
-    let result = unsafe {
-        DialogBoxIndirectParamW(
-            std::ptr::null_mut(),
-            template.as_ptr().cast(),
-            GetActiveWindow(),
+    unsafe {
+        win_theme::run_modal_dialog(
+            &template,
+            owner,
             Some(dialog_proc),
             &mut state as *mut _ as isize,
+            Some(12),
+            |dlg, msg| handle_modal_key(dlg, msg),
         )
-    };
-    if result == -1 {
-        return Err(format!("Could not open presets (Win32 {})", unsafe {
-            GetLastError()
-        }));
+        .map_err(|err| format!("Could not open presets ({err})"))?;
     }
     if let Some(error) = state.error.take() {
         return Err(error);

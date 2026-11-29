@@ -84,14 +84,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn DrawTextW(dc: H, text: *const u16, length: i32, rect: *mut Rect, format: u32) -> i32;
     fn GetActiveWindow() -> H;
-    fn DialogBoxIndirectParamW(
-        instance: H,
-        template: *const c_void,
-        owner: H,
-        callback: Option<unsafe extern "system" fn(H, u32, usize, isize) -> isize>,
-        param: isize,
-    ) -> isize;
-    fn EndDialog(dialog: H, result: isize) -> i32;
     fn SetWindowLongPtrW(window: H, index: i32, value: isize) -> isize;
     fn GetWindowLongPtrW(window: H, index: i32) -> isize;
     fn SetDlgItemTextW(dialog: H, id: i32, value: *const u16) -> i32;
@@ -573,23 +565,23 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     }
                     (*pointer).result = Some(candidate);
                 }
-                EndDialog(window, 1);
+                win_theme::end_modal_dialog(window as HWND, 1);
                 return 1;
             }
             if id == 2 {
-                EndDialog(window, 0);
+                win_theme::end_modal_dialog(window as HWND, 0);
                 return 1;
             }
         }
         if message == 0x0010 {
-            EndDialog(window, 0);
+            win_theme::end_modal_dialog(window as HWND, 0);
             return 1;
         }
         0
     })) {
         Ok(value) => value,
         Err(_) => unsafe {
-            EndDialog(window, 0);
+            win_theme::end_modal_dialog(window as windows_sys::Win32::Foundation::HWND, 0);
             1
         },
     }
@@ -804,18 +796,58 @@ fn edit_inner(
     } else {
         owner
     };
-    let result = unsafe {
-        DialogBoxIndirectParamW(
-            std::ptr::null_mut(),
-            aligned.as_ptr().cast(),
-            owner,
+    unsafe {
+        crate::win_theme::run_modal_dialog(
+            &aligned,
+            owner as _,
             Some(dialog_proc),
             &mut state as *mut _ as isize,
+            Some(12),
+            |dlg, msg| {
+                use windows_sys::Win32::UI::{
+                    Input::KeyboardAndMouse::{
+                        GetFocus, GetKeyState, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+                    },
+                    WindowsAndMessaging::{
+                        BN_CLICKED, BS_OWNERDRAW, GWL_STYLE, GetDlgCtrlID, PostMessageW,
+                        SendMessageW, WM_COMMAND, WM_KEYDOWN,
+                    },
+                };
+                if msg.message != WM_KEYDOWN {
+                    return false;
+                }
+                let wp = msg.wParam;
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                let focus = GetFocus();
+                if wp == VK_ESCAPE as usize {
+                    PostMessageW(dlg, WM_COMMAND, 2, 0);
+                    return true;
+                }
+                if (ctrl && wp == VK_RETURN as usize) || (ctrl && wp == b'S' as usize) {
+                    PostMessageW(dlg, WM_COMMAND, 1, 0);
+                    return true;
+                }
+                if wp == VK_RETURN as usize
+                    && !ctrl
+                    && !focus.is_null()
+                    && !crate::win_theme::is_edit_control(focus)
+                {
+                    let style = GetWindowLongPtrW(focus.cast(), GWL_STYLE);
+                    if (style & 0xf) == BS_OWNERDRAW as isize {
+                        let cid = GetDlgCtrlID(focus);
+                        SendMessageW(
+                            dlg,
+                            WM_COMMAND,
+                            (cid as usize) | ((BN_CLICKED as usize) << 16),
+                            focus as isize,
+                        );
+                        return true;
+                    }
+                }
+                false
+            },
         )
-    };
-    if result == -1 {
-        Err(error("Open custom text editor"))
-    } else {
-        Ok(state.result.take())
+        .map_err(|err| format!("Open custom text editor failed (Win32 {err})"))?;
     }
+    Ok(state.result.take())
 }
