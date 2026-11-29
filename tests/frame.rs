@@ -53,3 +53,44 @@ fn checkin_runs_on_success_failure_and_cancel_preserving_original_error() {
         }
     }
 }
+
+#[test]
+fn overlap_rect_matches_source_index_for_every_pixel_and_boundary() {
+    for canvas_size in [[0, 5], [5, 0], [10, 8], [1, 1]] {
+        for canvas_origin in [[-4, -3], [0, 0], [3, -2]] {
+            for world_size in [[0, 4], [4, 0], [6, 5], [14, 10]] {
+                for world_origin in [[-8, -7], [-4, -3], [-1, 1], [5, 4], [20, 20]] {
+                    let ov = overlap_rect(canvas_size, canvas_origin, world_size, world_origin);
+                    for wy in 0..world_size[1] {
+                        for wx in 0..world_size[0] {
+                            let expected =
+                                source_index(canvas_size, canvas_origin, world_origin, wx, wy);
+                            let actual = ov.and_then(|o| {
+                                (wx >= o.world_x
+                                    && wx < o.world_x + o.width
+                                    && wy >= o.world_y
+                                    && wy < o.world_y + o.height)
+                                    .then(|| {
+                                        (o.canvas_y + (wy - o.world_y)) * canvas_size[0]
+                                            + (o.canvas_x + (wx - o.world_x))
+                                    })
+                            });
+                            assert_eq!(
+                                actual, expected,
+                                "canvas={canvas_size:?}@{canvas_origin:?} world={world_size:?}@{world_origin:?} pixel=({wx},{wy})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        overlap_rect([10, 10], [i32::MIN, 0], [10, 10], [i32::MAX, 0]),
+        None
+    );
+    assert_eq!(
+        overlap_rect([usize::MAX, 10], [0, 0], [10, 10], [0, 0]),
+        None
+    );
+}

@@ -1,7 +1,7 @@
 //! AE adapter: stable parameter names/IDs, row-stride-aware pixels, no scene edits.
 #![allow(clippy::drop_non_drop, clippy::question_mark)]
 use crate::core::{self, Settings};
-use crate::frame::{source_index, with_checkin};
+use crate::frame::{overlap_rect, with_checkin};
 use crate::{
     clipboard::{copy_report, read_text},
     controls::{self, Value},
@@ -665,9 +665,14 @@ fn read_pixels(
     let h = usize::try_from(i64::from(canvas.bottom) - i64::from(canvas.top))
         .map_err(|_| ae::Error::BadCallbackParameter)?;
     let depth = input.map_or(8, |world| world.bit_depth());
-    if ![8, 16, 32].contains(&depth) || input.is_some_and(|world| world.bit_depth() != depth) {
+    if ![8, 16, 32].contains(&depth) {
         return Err(ae::Error::BadCallbackParameter);
     }
+    let bpp = match depth {
+        32 => 16usize,
+        16 => 8,
+        _ => 4,
+    };
     let count = w.checked_mul(h).ok_or(ae::Error::OutOfMemory)?;
     let mut pixels = Vec::new();
     pixels
@@ -676,43 +681,62 @@ fn read_pixels(
     pixels.resize(count, [0.; 4]);
     let origin = [canvas.left, canvas.top];
     if let Some(world) = input {
-        let input_origin = if smart {
-            [world.origin().h, world.origin().v]
-        } else {
-            origin
-        };
-        for y in 0..world.height() {
-            if y % 16 == 0 {
-                i.interact().abort()?;
+        let ww = world.width();
+        let wh = world.height();
+        if ww > 0 && wh > 0 {
+            let data = unsafe { world.data_ptr() };
+            let stride = world.row_bytes();
+            if data.is_null() || stride.unsigned_abs() < ww.saturating_mul(bpp) {
+                return Err(ae::Error::BadCallbackParameter);
             }
-            for x in 0..world.width() {
-                if let Some(index) = source_index([w, h], origin, input_origin, x, y) {
-                    pixels[index] = match depth {
+            let input_origin = if smart {
+                [world.origin().h, world.origin().v]
+            } else {
+                origin
+            };
+            if let Some(ov) = overlap_rect([w, h], origin, [ww, wh], input_origin) {
+                for dy in 0..ov.height {
+                    if dy % 16 == 0 {
+                        i.interact().abort()?;
+                    }
+                    let src_row = unsafe { data.offset((ov.world_y + dy) as isize * stride) };
+                    let dst_start = (ov.canvas_y + dy) * w + ov.canvas_x;
+                    let dst_row = &mut pixels[dst_start..dst_start + ov.width];
+                    match depth {
                         32 => {
-                            let p = world.as_pixel32(x, y);
-                            [p.red, p.green, p.blue, p.alpha]
+                            let base = unsafe { src_row.cast::<ae::PixelF32>().add(ov.world_x) };
+                            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
+                                *dst = [p.red, p.green, p.blue, p.alpha];
+                            }
                         }
                         16 => {
-                            let p = world.as_pixel16(x, y);
                             let k = 1. / 32768.;
-                            [
-                                p.red as f32 * k,
-                                p.green as f32 * k,
-                                p.blue as f32 * k,
-                                p.alpha as f32 * k,
-                            ]
+                            let base = unsafe { src_row.cast::<ae::Pixel16>().add(ov.world_x) };
+                            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
+                                *dst = [
+                                    p.red as f32 * k,
+                                    p.green as f32 * k,
+                                    p.blue as f32 * k,
+                                    p.alpha as f32 * k,
+                                ];
+                            }
                         }
                         _ => {
-                            let p = world.as_pixel8(x, y);
                             let k = 1. / 255.;
-                            [
-                                p.red as f32 * k,
-                                p.green as f32 * k,
-                                p.blue as f32 * k,
-                                p.alpha as f32 * k,
-                            ]
+                            let base = unsafe { src_row.cast::<ae::Pixel8>().add(ov.world_x) };
+                            for (dx, dst) in dst_row.iter_mut().enumerate() {
+                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
+                                *dst = [
+                                    p.red as f32 * k,
+                                    p.green as f32 * k,
+                                    p.blue as f32 * k,
+                                    p.alpha as f32 * k,
+                                ];
+                            }
                         }
-                    };
+                    }
                 }
             }
         }
@@ -993,48 +1017,98 @@ fn render_worlds(
             .map_err(|e| convert(e, abort_error))?,
         )
     };
-    let output_origin = if smart {
-        [output.origin().h, output.origin().v]
-    } else {
-        origin
+    let ow = output.width();
+    let oh = output.height();
+    let bpp = match depth {
+        32 => 16usize,
+        16 => 8,
+        _ => 4,
     };
-    for y in 0..output.height() {
-        if y % 16 == 0 {
-            i.interact().abort()?;
+    if ow > 0 && oh > 0 {
+        let out_data = unsafe { output.data_ptr_mut() };
+        let out_stride = output.row_bytes();
+        if out_data.is_null() || out_stride.unsigned_abs() < ow.saturating_mul(bpp) {
+            return Err(ae::Error::BadCallbackParameter);
         }
-        for x in 0..output.width() {
-            let v = rendered
-                .as_ref()
-                .and_then(|r| {
-                    source_index([w, h], origin, output_origin, x, y).map(|index| r.pixels[index])
-                })
-                .unwrap_or([0.; 4]);
+        let output_origin = if smart {
+            [output.origin().h, output.origin().v]
+        } else {
+            origin
+        };
+        let ov = rendered
+            .as_ref()
+            .and_then(|_| overlap_rect([w, h], origin, [ow, oh], output_origin));
+        for y in 0..oh {
+            if y % 16 == 0 {
+                i.interact().abort()?;
+            }
+            let dst_row = unsafe { out_data.offset(y as isize * out_stride) };
+            let Some(ov) = ov.filter(|ov| y >= ov.world_y && y < ov.world_y + ov.height) else {
+                unsafe { std::ptr::write_bytes(dst_row, 0, ow * bpp) };
+                continue;
+            };
+            if ov.world_x > 0 {
+                unsafe { std::ptr::write_bytes(dst_row, 0, ov.world_x * bpp) };
+            }
+            let tail = ow - (ov.world_x + ov.width);
+            if tail > 0 {
+                unsafe {
+                    std::ptr::write_bytes(dst_row.add((ov.world_x + ov.width) * bpp), 0, tail * bpp)
+                };
+            }
+            let src_start = (ov.canvas_y + (y - ov.world_y)) * w + ov.canvas_x;
+            let src_row = &rendered.as_ref().expect("overlap implies rendered").pixels
+                [src_start..src_start + ov.width];
             match depth {
                 32 => {
-                    *output.as_pixel32_mut(x, y) = ae::PixelF32 {
-                        red: v[0],
-                        green: v[1],
-                        blue: v[2],
-                        alpha: v[3],
+                    let base = unsafe { dst_row.cast::<ae::PixelF32>().add(ov.world_x) };
+                    for (dx, &v) in src_row.iter().enumerate() {
+                        unsafe {
+                            std::ptr::write_unaligned(
+                                base.add(dx),
+                                ae::PixelF32 {
+                                    red: v[0],
+                                    green: v[1],
+                                    blue: v[2],
+                                    alpha: v[3],
+                                },
+                            );
+                        }
                     }
                 }
                 16 => {
                     let cv = |v: f32| (v.clamp(0., 1.) * 32768.).round() as u16;
-                    *output.as_pixel16_mut(x, y) = ae::Pixel16 {
-                        red: cv(v[0]),
-                        green: cv(v[1]),
-                        blue: cv(v[2]),
-                        alpha: cv(v[3]),
-                    };
+                    let base = unsafe { dst_row.cast::<ae::Pixel16>().add(ov.world_x) };
+                    for (dx, &v) in src_row.iter().enumerate() {
+                        unsafe {
+                            std::ptr::write_unaligned(
+                                base.add(dx),
+                                ae::Pixel16 {
+                                    red: cv(v[0]),
+                                    green: cv(v[1]),
+                                    blue: cv(v[2]),
+                                    alpha: cv(v[3]),
+                                },
+                            );
+                        }
+                    }
                 }
                 _ => {
                     let cv = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-                    *output.as_pixel8_mut(x, y) = ae::Pixel8 {
-                        red: cv(v[0]),
-                        green: cv(v[1]),
-                        blue: cv(v[2]),
-                        alpha: cv(v[3]),
-                    };
+                    let base = unsafe { dst_row.cast::<ae::Pixel8>().add(ov.world_x) };
+                    for (dx, &v) in src_row.iter().enumerate() {
+                        unsafe {
+                            std::ptr::write_unaligned(
+                                base.add(dx),
+                                ae::Pixel8 {
+                                    red: cv(v[0]),
+                                    green: cv(v[1]),
+                                    blue: cv(v[2]),
+                                    alpha: cv(v[3]),
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }

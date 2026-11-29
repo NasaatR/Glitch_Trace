@@ -308,3 +308,56 @@ fn overlays_composite_without_clipping_float_hdr() {
     assert_eq!(o.boxes.len(), 1);
     assert!(o.pixels.iter().all(|p| *p == [3.25, -0.75, 1.5, 1.]));
 }
+
+#[test]
+fn large_hollow_box_border_with_gaps_matches_exact_edge_predicate() {
+    let (w, h) = (64, 48);
+    let mut p = vec![[0., 0., 0., 1.]; w * h];
+    for y in 6..42 {
+        for x in 8..56 {
+            p[y * w + x] = [0., 1., 0., 1.];
+        }
+    }
+    for gaps in [false, true] {
+        for border_width in [1., 2.5, 4.] {
+            let s = Settings {
+                alpha_layer: true,
+                boxes: true,
+                border_width,
+                gaps,
+                gap_size: 0.3,
+                ..plain()
+            };
+            let o = render(&p, w, h, &s, || true).unwrap();
+            let b = o.boxes[0];
+            let cx = (b.x0 + b.x1) * 0.5;
+            let cy = (b.y0 + b.y1) * 0.5;
+            let hgx = (b.x1 - b.x0) * s.gap_size * 0.5;
+            let hgy = (b.y1 - b.y0) * s.gap_size * 0.5;
+            for y in 0..h {
+                for x in 0..w {
+                    let fx = x as f32 + 0.5;
+                    let fy = y as f32 + 0.5;
+                    let inside = x >= b.x0.floor() as usize
+                        && x < b.x1.ceil() as usize
+                        && y >= b.y0.floor() as usize
+                        && y < b.y1.ceil() as usize;
+                    let vertical = (fx - b.x0).min(b.x1 - fx) < border_width;
+                    let horizontal = (fy - b.y0).min(b.y1 - fy) < border_width;
+                    let gapx = gaps && (fx - cx).abs() < hgx;
+                    let gapy = gaps && (fy - cy).abs() < hgy;
+                    let expected = if inside && ((horizontal && !gapx) || (vertical && !gapy)) {
+                        1.
+                    } else {
+                        0.
+                    };
+                    assert_eq!(
+                        o.pixels[y * w + x][3],
+                        expected,
+                        "gaps={gaps} bw={border_width} at ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+}

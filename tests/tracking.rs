@@ -262,3 +262,25 @@ fn extreme_range_timestamps_and_nonfinite_export_values_are_rejected() {
         .is_err()
     );
 }
+#[test]
+fn active_slot_association_matches_after_many_expired_lifetimes() {
+    let mut t = Tracker::new(ExportOptions {
+        distance: 5.,
+        ..Default::default()
+    })
+    .unwrap();
+    // Create 500 expired tracks before running the contested two-object repair case.
+    for k in 0..500 {
+        let f = k * 3;
+        add(&mut t, f, &[b(500.)]);
+        add(&mut t, f + 1, &[]);
+    }
+    add(&mut t, 1500, &[b(0.), b(4.)]);
+    add(&mut t, 1501, &[b(1.), b(-4.)]);
+    let tracks = t.finish();
+    assert_eq!(tracks.len(), 502);
+    assert_eq!(tracks[500].samples.len(), 2);
+    assert_eq!(tracks[500].samples[1].bounds.x0, -4.);
+    assert_eq!(tracks[501].samples.len(), 2);
+    assert_eq!(tracks[501].samples[1].bounds.x0, 1.);
+}

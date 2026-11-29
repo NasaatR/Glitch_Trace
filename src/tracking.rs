@@ -174,7 +174,7 @@ impl Tracker {
             grid.entry(cell(*center)).or_default().push(i);
         }
         self.candidates.clear();
-        for &index in &self.active {
+        for (slot, &index) in self.active.iter().enumerate() {
             if !keep() {
                 return Err("Cancelled".into());
             }
@@ -213,7 +213,7 @@ impl Tracker {
                                     d / radius
                                         + 0.15 * (1. - iou(predicted, r))
                                         + 0.1 * ratio.ln().abs(),
-                                    index,
+                                    slot,
                                     j,
                                 ));
                             }
@@ -222,10 +222,11 @@ impl Tracker {
                 }
             }
         }
-        let matches = associate(self.tracks.len(), regions.len(), &mut self.candidates, keep)?;
+        let matches = associate(self.active.len(), regions.len(), &mut self.candidates, keep)?;
         let mut used_r = vec![false; regions.len()];
-        for (i, matched) in matches.into_iter().enumerate() {
+        for (slot, matched) in matches.into_iter().enumerate() {
             if let Some(j) = matched {
+                let i = self.active[slot];
                 used_r[j] = true;
                 self.tracks[i].samples.push(Observation {
                     frame,

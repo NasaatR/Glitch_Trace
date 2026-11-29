@@ -1,6 +1,6 @@
 //! Independent CPU reference renderer. Input/output are premultiplied RGBA.
 //! No host calls, network access, image assets or original binary code.
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 pub type Pixel = [f32; 4];
 pub type Color = [f32; 4];
@@ -346,79 +346,116 @@ pub fn mask(
     if w.checked_mul(h) != Some(input.len()) || w == 0 || h == 0 {
         return Err(RenderError::Dimensions);
     }
+    let cutoff = s.threshold * 0.005;
+    let radius = s.blur.ceil() as i32;
+    let (k0, k1, k2) = (s.key[0], s.key[1], s.key[2]);
+    if radius == 0 {
+        // Direct single-pass binary mask without allocating a full-frame f32 distance buffer.
+        let mut out = zeros::<u8>(input.len())?;
+        for (y, (src_row, dst_row)) in input
+            .chunks_exact(w)
+            .zip(out.chunks_exact_mut(w))
+            .enumerate()
+        {
+            if y % 32 == 0 {
+                checkpoint(cb)?;
+            }
+            for (p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
+                let a = p[3];
+                if a > 0. {
+                    let (r, g, b) = if a == 1. {
+                        (p[0], p[1], p[2])
+                    } else {
+                        (p[0] / a, p[1] / a, p[2] / a)
+                    };
+                    let dr = r - k0;
+                    let dg = g - k1;
+                    let db = b - k2;
+                    if (dr * dr + dg * dg + db * db).sqrt() <= cutoff {
+                        *dst = 1;
+                    }
+                }
+            }
+        }
+        return Ok(out);
+    }
     let mut d = zeros::<f32>(input.len())?;
-    for y in 0..h {
+    for (y, (src_row, dst_row)) in input.chunks_exact(w).zip(d.chunks_exact_mut(w)).enumerate() {
         if y % 32 == 0 {
             checkpoint(cb)?;
         }
-        for x in 0..w {
-            let i = y * w + x;
-            let p = input[i];
+        for (p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
             // AE supplies premultiplied RGB; the key is an unassociated color.
             // Compare color independently of opacity, without changing the source.
             // Hidden RGB at zero alpha must not affect neighboring blurred pixels.
-            let rgb = if p[3] > 0. {
-                [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
+            let a = p[3];
+            let (r, g, b) = if a > 0. {
+                if a == 1. {
+                    (p[0], p[1], p[2])
+                } else {
+                    (p[0] / a, p[1] / a, p[2] / a)
+                }
             } else {
-                [0.; 3]
+                (0., 0., 0.)
             };
-            d[i] = ((rgb[0] - s.key[0]).powi(2)
-                + (rgb[1] - s.key[1]).powi(2)
-                + (rgb[2] - s.key[2]).powi(2))
-            .sqrt();
+            let dr = r - k0;
+            let dg = g - k1;
+            let db = b - k2;
+            *dst = (dr * dr + dg * dg + db * db).sqrt();
         }
     }
     // Separable Gaussian is equivalent to the square 2D kernel, with clamped edges.
     // Radius remains in rendered pixels to match a shader texture-space radius.
-    let radius = s.blur.ceil() as i32;
-    if radius > 0 {
-        let sigma = s.blur.max(0.001);
-        let mut kernel: Vec<f32> = (-radius..=radius)
-            .map(|x| (-(x * x) as f32 / (2. * sigma * sigma)).exp())
-            .collect();
-        let sum: f32 = kernel.iter().sum();
-        for k in &mut kernel {
-            *k /= sum;
+    let sigma = s.blur.max(0.001);
+    let mut kernel: Vec<f32> = (-radius..=radius)
+        .map(|x| (-(x * x) as f32 / (2. * sigma * sigma)).exp())
+        .collect();
+    let sum: f32 = kernel.iter().sum();
+    for k in &mut kernel {
+        *k /= sum;
+    }
+    let mut tmp = zeros::<f32>(d.len())?;
+    let r = radius as usize;
+    let mut padded = zeros::<f32>(w.checked_add(2 * r).ok_or(RenderError::Allocation)?)?;
+    for y in 0..h {
+        if y % 8 == 0 {
+            checkpoint(cb)?;
         }
-        let mut tmp = zeros::<f32>(d.len())?;
-        let r = radius as usize;
-        let mut padded = zeros::<f32>(w.checked_add(2 * r).ok_or(RenderError::Allocation)?)?;
-        for y in 0..h {
-            if y % 8 == 0 {
-                checkpoint(cb)?;
-            }
-            let row = &d[y * w..(y + 1) * w];
-            padded[..r].fill(row[0]);
-            padded[r..r + w].copy_from_slice(row);
-            padded[r + w..].fill(row[w - 1]);
-            let target = &mut tmp[y * w..(y + 1) * w];
-            // Keep the scalar kernel's accumulation order for each pixel while
-            // processing adjacent pixels together. No approximate blur or fast math.
-            for (k, weight) in kernel.iter().enumerate() {
-                for (dst, src) in target.iter_mut().zip(&padded[k..k + w]) {
-                    *dst += src * weight;
-                }
-            }
-        }
-        for y in 0..h {
-            if y % 8 == 0 {
-                checkpoint(cb)?;
-            }
-            let target = &mut d[y * w..(y + 1) * w];
-            target.fill(0.);
-            for (k, weight) in kernel.iter().enumerate() {
-                let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
-                for (dst, src) in target.iter_mut().zip(&tmp[yy * w..(yy + 1) * w]) {
-                    *dst += src * weight;
-                }
+        let row = &d[y * w..(y + 1) * w];
+        padded[..r].fill(row[0]);
+        padded[r..r + w].copy_from_slice(row);
+        padded[r + w..].fill(row[w - 1]);
+        let target = &mut tmp[y * w..(y + 1) * w];
+        // Keep the scalar kernel's accumulation order for each pixel while
+        // processing adjacent pixels together. No approximate blur or fast math.
+        for (k, weight) in kernel.iter().enumerate() {
+            for (dst, src) in target.iter_mut().zip(&padded[k..k + w]) {
+                *dst += src * weight;
             }
         }
     }
-    let cutoff = s.threshold * 0.005;
-    Ok(d.iter()
-        .zip(input)
-        .map(|(v, p)| u8::from(*v <= cutoff && p[3] > 0.))
-        .collect())
+    for y in 0..h {
+        if y % 8 == 0 {
+            checkpoint(cb)?;
+        }
+        let target = &mut d[y * w..(y + 1) * w];
+        target.fill(0.);
+        for (k, weight) in kernel.iter().enumerate() {
+            let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
+            for (dst, src) in target.iter_mut().zip(&tmp[yy * w..(yy + 1) * w]) {
+                *dst += src * weight;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(input.len())
+        .map_err(|_| RenderError::Allocation)?;
+    out.extend(
+        d.iter()
+            .zip(input)
+            .map(|(v, p)| u8::from(*v <= cutoff && p[3] > 0.)),
+    );
+    Ok(out)
 }
 /// Eight-connected components in scan order. At most 512 visible boxes.
 /// Quality sampling is an independent policy; the original CPU policy is unknown.
@@ -449,20 +486,37 @@ pub fn detect_min_area(
     let gw = w.div_ceil(step);
     let gh = h.div_ceil(step);
     let mut visited = zeros::<u8>(gw * gh)?;
-    let mut queue = VecDeque::new();
+    let mut stack = Vec::new();
     let mut boxes = Vec::new();
     for gy in 0..gh {
         checkpoint(cb)?;
-        for gx in 0..gw {
-            let idx = gy * gw + gx;
-            if visited[idx] != 0 || m[(gy * step) * w + gx * step] == 0 {
+        let m_row = &m[(gy * step) * w..];
+        let v_row_off = gy * gw;
+        let mut gx = 0;
+        while gx < gw {
+            if step == 1 {
+                while gx + 8 <= gw && u64::from_ne_bytes(m_row[gx..gx + 8].try_into().unwrap()) == 0
+                {
+                    gx += 8;
+                }
+                if gx >= gw {
+                    break;
+                }
+            }
+            if m_row[gx * step] == 0 {
+                gx += 1;
+                continue;
+            }
+            let idx = v_row_off + gx;
+            if visited[idx] != 0 {
+                gx += 1;
                 continue;
             }
             visited[idx] = 1;
-            queue.push_back((gx, gy));
+            stack.push((gx, gy));
             let (mut xmin, mut xmax, mut ymin, mut ymax) = (gx, gx, gy, gy);
             let mut count = 0usize;
-            while let Some((x, y)) = queue.pop_front() {
+            while let Some((x, y)) = stack.pop() {
                 count += 1;
                 if count.is_multiple_of(4096) {
                     checkpoint(cb)?;
@@ -471,16 +525,25 @@ pub fn detect_min_area(
                 xmax = xmax.max(x);
                 ymin = ymin.min(y);
                 ymax = ymax.max(y);
-                for yy in y.saturating_sub(1)..=(y + 1).min(gh - 1) {
-                    for xx in x.saturating_sub(1)..=(x + 1).min(gw - 1) {
-                        let i = yy * gw + xx;
-                        if visited[i] == 0 && m[(yy * step) * w + xx * step] != 0 {
-                            visited[i] = 1;
-                            queue.push_back((xx, yy));
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 1).min(gh - 1);
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(gw - 1);
+                for yy in y0..=y1 {
+                    let ny = yy * gw;
+                    let nm = (yy * step) * w;
+                    for xx in x0..=x1 {
+                        if m[nm + xx * step] != 0 {
+                            let i = ny + xx;
+                            if visited[i] == 0 {
+                                visited[i] = 1;
+                                stack.push((xx, yy));
+                            }
                         }
                     }
                 }
             }
+            gx += 1;
             if (count as f32 * (step * step) as f32) < min_area {
                 continue;
             }
@@ -519,12 +582,6 @@ impl Coverage {
             }
         }
     }
-    fn plot(&mut self, x: i32, y: i32, a: f32) {
-        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
-            let p = &mut self.a[y as usize * self.w + x as usize];
-            *p = p.max(a.clamp(0., 1.));
-        }
-    }
     fn region(&mut self, b: Box2, mut f: impl FnMut(f32, f32) -> f32) {
         let x0 = (b.x0.floor() as i32).max(0);
         let x1 = (b.x1.ceil() as i32).min(self.w as i32);
@@ -533,7 +590,8 @@ impl Coverage {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let bounds = [x0 as usize, y0 as usize, x1 as usize, y1 as usize];
+        let (ux0, uy0, ux1, uy1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+        let bounds = [ux0, uy0, ux1, uy1];
         self.dirty = Some(match self.dirty {
             Some(old) => [
                 old[0].min(bounds[0]),
@@ -543,9 +601,14 @@ impl Coverage {
             ],
             None => bounds,
         });
-        for y in y0..y1 {
-            for x in x0..x1 {
-                self.plot(x, y, f(x as f32 + 0.5, y as f32 + 0.5));
+        for y in uy0..uy1 {
+            let fy = y as f32 + 0.5;
+            let row = &mut self.a[y * self.w + ux0..y * self.w + ux1];
+            for (dx, dst) in row.iter_mut().enumerate() {
+                let val = f((ux0 + dx) as f32 + 0.5, fy);
+                if val > *dst {
+                    *dst = val.min(1.);
+                }
             }
         }
     }
@@ -625,14 +688,19 @@ impl Coverage {
         let Some([x0, y0, x1, y1]) = self.dirty else {
             return;
         };
+        let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
         for y in y0..y1 {
             let range = y * self.w + x0..y * self.w + x1;
-            for (p, a) in out[range.clone()].iter_mut().zip(&self.a[range]) {
-                let a = (a * color[3] * opacity).clamp(0., 1.);
-                for c in 0..3 {
-                    p[c] = color[c] * a + p[c] * (1. - a);
+            for (p, &cov) in out[range.clone()].iter_mut().zip(&self.a[range]) {
+                if cov <= 0. {
+                    continue;
                 }
-                p[3] = a + p[3] * (1. - a);
+                let a = (cov * ca * opacity).clamp(0., 1.);
+                let inv = 1. - a;
+                p[0] = cr * a + p[0] * inv;
+                p[1] = cg * a + p[1] * inv;
+                p[2] = cb * a + p[2] * inv;
+                p[3] = a + p[3] * inv;
             }
         }
     }
@@ -1058,23 +1126,43 @@ pub fn render_prepared(
     } else {
         analysis.detected.clone()
     };
-    let mut out = zeros::<Pixel>(input.len())?;
-    for (i, p) in out.iter_mut().enumerate() {
-        *p = if s.alpha_layer {
-            [0.; 4]
-        } else if s.show_mask {
-            let v = analysis
-                .mask
-                .as_ref()
-                .expect("mask requested and validated")[i] as f32;
+    let mut out = Vec::new();
+    out.try_reserve_exact(input.len())
+        .map_err(|_| RenderError::Allocation)?;
+    if s.alpha_layer {
+        out.resize(input.len(), [0.; 4]);
+    } else if s.show_mask {
+        let mask = analysis
+            .mask
+            .as_ref()
+            .expect("mask requested and validated");
+        out.extend(mask.iter().map(|&v| {
+            let v = f32::from(v);
             [v, v, v, 1.]
-        } else {
-            input[i]
-        };
+        }));
+    } else {
+        out.extend_from_slice(input);
+    }
+    let draw_trails = s.motion.trails
+        && s.motion.opacity > 0.
+        && s.motion.width > 0.
+        && !analysis.tracks.is_empty();
+    let draw_vectors = s.motion.vectors
+        && s.motion.opacity > 0.
+        && s.motion.width > 0.
+        && !analysis.tracks.is_empty();
+    let draw_boxes = s.boxes && !boxes.is_empty();
+    let draw_connections = s.connections && boxes.len() > 1 && s.line_opacity > 0.;
+    let draw_markers = s.markers && !boxes.is_empty();
+    let draw_text = s.text && s.typography.opacity > 0. && !stable.is_empty();
+    if !(draw_trails || draw_vectors || draw_boxes || draw_connections || draw_markers || draw_text)
+    {
+        checkpoint(&mut cb)?;
+        return Ok(Output { pixels: out, boxes });
     }
     let mut c = Coverage::new(w, h)?;
     let scale = (s.scale[0] + s.scale[1]) * 0.5;
-    if s.motion.trails && s.motion.opacity > 0. && s.motion.width > 0. {
+    if draw_trails {
         for age in (1..=s.motion.frames).rev() {
             checkpoint(&mut cb)?;
             for (index, track) in analysis.tracks.iter().enumerate() {
@@ -1117,7 +1205,7 @@ pub fn render_prepared(
             c.clear();
         }
     }
-    if s.motion.vectors {
+    if draw_vectors {
         for (index, track) in analysis.tracks.iter().enumerate() {
             checkpoint(&mut cb)?;
             if let Some(v) = track.velocity(s.scale, s.interval, s.motion.frames) {
@@ -1152,7 +1240,7 @@ pub fn render_prepared(
         c.composite(&mut out, s.motion.color, s.motion.opacity);
         c.clear();
     }
-    if s.boxes {
+    if draw_boxes {
         if s.fill_opacity > 0. && s.fill[3] > 0. {
             for b in &boxes {
                 checkpoint(&mut cb)?;
@@ -1161,30 +1249,43 @@ pub fn render_prepared(
             c.composite(&mut out, s.fill, s.fill_opacity);
             c.clear();
         }
-        for b in &boxes {
-            checkpoint(&mut cb)?;
-            let r = s.border_width * scale;
-            if r <= 0. {
-                continue;
-            }
-            c.region(*b, |x, y| {
-                let vertical = (x - b.x0).min(b.x1 - x) < r;
-                let horizontal = (y - b.y0).min(b.y1 - y) < r;
-                let gapx =
-                    s.gaps && (x - (b.x0 + b.x1) * 0.5).abs() < (b.x1 - b.x0) * s.gap_size * 0.5;
-                let gapy =
-                    s.gaps && (y - (b.y0 + b.y1) * 0.5).abs() < (b.y1 - b.y0) * s.gap_size * 0.5;
-                if (horizontal && !gapx) || (vertical && !gapy) {
-                    1.
+        let r = s.border_width * scale;
+        if r > 0. {
+            for b in &boxes {
+                checkpoint(&mut cb)?;
+                let cx = (b.x0 + b.x1) * 0.5;
+                let cy = (b.y0 + b.y1) * 0.5;
+                let half_gap_x = (b.x1 - b.x0) * s.gap_size * 0.5;
+                let half_gap_y = (b.y1 - b.y0) * s.gap_size * 0.5;
+                let paint = |x: f32, y: f32| {
+                    let vertical = (x - b.x0).min(b.x1 - x) < r;
+                    let horizontal = (y - b.y0).min(b.y1 - y) < r;
+                    let gapx = s.gaps && (x - cx).abs() < half_gap_x;
+                    let gapy = s.gaps && (y - cy).abs() < half_gap_y;
+                    if (horizontal && !gapx) || (vertical && !gapy) {
+                        1.
+                    } else {
+                        0.
+                    }
+                };
+                if b.x1 - b.x0 > 2. * r + 2. && b.y1 - b.y0 > 2. * r + 2. {
+                    for strip in [
+                        Box2 { y1: b.y0 + r, ..*b },
+                        Box2 { y0: b.y1 - r, ..*b },
+                        Box2 { x1: b.x0 + r, ..*b },
+                        Box2 { x0: b.x1 - r, ..*b },
+                    ] {
+                        c.region(strip, paint);
+                    }
                 } else {
-                    0.
+                    c.region(*b, paint);
                 }
-            });
+            }
+            c.composite(&mut out, s.border, 1.);
+            c.clear();
         }
-        c.composite(&mut out, s.border, 1.);
-        c.clear();
     }
-    if s.connections && boxes.len() > 1 {
+    if draw_connections {
         for pair in boxes.windows(2) {
             checkpoint(&mut cb)?;
             connection(&mut c, pair[0].center(), pair[1].center(), s);
@@ -1200,7 +1301,7 @@ pub fn render_prepared(
         c.composite(&mut out, s.line_color, s.line_opacity);
         c.clear();
     }
-    if s.markers {
+    if draw_markers {
         let marker_boxes = if s.stabilization.enabled && s.stabilization.scope >= 1 {
             stable
         } else {
@@ -1248,7 +1349,7 @@ pub fn render_prepared(
         c.composite(&mut out, s.marker_color, 1.);
         c.clear();
     }
-    if s.text && s.typography.opacity > 0. {
+    if draw_text {
         let mut layouts = Vec::new();
         for (index, b) in stable.iter().take(s.typography.max_labels).enumerate() {
             checkpoint(&mut cb)?;
