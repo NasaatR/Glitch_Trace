@@ -474,6 +474,12 @@ commit. See PROVENANCE and CONTINUE for recorded anchors and safe O/S/G comparis
   fmt, clippy (`-D warnings`), parameter compatibility, version check, 3 handoff
   tests, 20 generated-JSX Node contracts, 7 ES3 self-tests + 5 generated JSX gates,
   release DLL link, PE/PiPL and real Windows `LoadLibraryW`/`FreeLibrary` passed.
-- Gaps/next: Windows CI validation + actual AE nine-Null crash retest, host UI/
-  SmartFX/tracking acceptance, and staged GPU/MFR/reference parity remain open.
+- Windows CI (`windows-2025` MSVC + Inno Setup 6) passed on `d70fd91605e3bb2702d4eea9e7f4751e1064b073`:
+  https://github.com/NasaatR/Glitch_Trace/actions/runs/46221614998 (129 MSVC tests,
+  vendored offline build, Inno lifecycle, packaging; Setup SHA-256
+  `a2f5f6e2d9c505aeb63334211572897955372396aeea9abda274eb776c2283bf`, MSVC AEX SHA-256
+  `c00f7259c7d8c6b38b31c2cb0f7257d6756be68029d9a811f660d21ebdf55fae`, locally re-verified
+  with `verify_pe.py --version 4.6.1` and `LoadLibraryW`/`FreeLibrary`).
+- Gaps/next: actual AE nine-Null crash retest, host UI/SmartFX/tracking acceptance,
+  and staged GPU/MFR/reference parity remain open.
 - Session: ready for next session; owner none.

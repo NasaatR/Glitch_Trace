@@ -59,7 +59,17 @@ IDs, 83 mapped settings, bundled factory defaults and installer AppId are preser
   `release_version.py --check`, `check_parameter_compat.py`, 3 Python handoff tests,
   20 generated-JSX Node contract checks, 7 Acorn ES3 self-tests + 5 final JSX gates,
   release DLL link, PE/PiPL and real Windows `LoadLibraryW`/`FreeLibrary` passed.
-- Windows CI (`windows-2025` MSVC + Inno Setup 6) validates the pushed head.
+- Windows CI (`windows-2025` MSVC + Inno Setup 6) passed on
+  `d70fd91605e3bb2702d4eea9e7f4751e1064b073`:
+  https://github.com/NasaatR/Glitch_Trace/actions/runs/46221614998
+  (129 Windows MSVC tests, fmt/clippy, vendored offline build, parameter/version,
+  20 JSX contracts, Acorn ES3, MSVC AEX link/PE/LoadLibrary, Inno install/
+  reinstall/backup/uninstall, portable packaging).
+  - Setup SHA-256: `a2f5f6e2d9c505aeb63334211572897955372396aeea9abda274eb776c2283bf`
+  - Portable SHA-256: `38325f20b7de358a2e3c92d29f7f447af4814dc5af9a6436157c4419cc3360cd`
+  - MSVC AEX SHA-256: `c00f7259c7d8c6b38b31c2cb0f7257d6756be68029d9a811f660d21ebdf55fae`
+  - Packaged MSVC AEX independently re-verified locally with `verify_pe.py --version 4.6.1`
+    and Windows `LoadLibraryW`/`FreeLibrary`.
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR and reference
   comparison remain OPEN.
 
