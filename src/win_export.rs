@@ -48,12 +48,18 @@ fn wide(s: &str) -> Vec<u16> {
 }
 pub use crate::coordinate_file::Format;
 pub fn choose() -> Result<Option<(PathBuf, Format)>, String> {
-    choose_for(false)
+    choose_for(false, std::ptr::null_mut())
+}
+pub(crate) fn choose_with_owner(owner: H) -> Result<Option<(PathBuf, Format)>, String> {
+    choose_for(false, owner)
 }
 pub fn choose_animation() -> Result<Option<(PathBuf, Format)>, String> {
-    choose_for(true)
+    choose_for(true, std::ptr::null_mut())
 }
-fn choose_for(animation: bool) -> Result<Option<(PathBuf, Format)>, String> {
+pub(crate) fn choose_animation_with_owner(owner: H) -> Result<Option<(PathBuf, Format)>, String> {
+    choose_for(true, owner)
+}
+fn choose_for(animation: bool, owner: H) -> Result<Option<(PathBuf, Format)>, String> {
     let filter = wide(
         "CSV coordinates (*.csv)\0*.csv\0JSON data (*.json)\0*.json\0After Effects Nulls (*.jsx)\0*.jsx\0",
     );
@@ -71,7 +77,11 @@ fn choose_for(animation: bool) -> Result<Option<(PathBuf, Format)>, String> {
     filename[..name.len()].copy_from_slice(&name);
     let mut request: OpenFileName = unsafe { std::mem::zeroed() };
     request.size = 152;
-    request.owner = unsafe { GetActiveWindow() };
+    request.owner = if owner.is_null() {
+        unsafe { GetActiveWindow() }
+    } else {
+        owner
+    };
     request.filter = filter.as_ptr();
     request.filter_index = 1;
     request.file = filename.as_mut_ptr();

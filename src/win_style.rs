@@ -6,7 +6,11 @@ use crate::{
     presets::{LabelContent, Preset},
     style_editor::{self as model, Field, Kind},
 };
-use std::{cell::RefCell, ffi::c_void};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
@@ -341,7 +345,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         let mut all = RECT::default();
         GetClientRect(w, &mut all);
         FillRect(dc, &all, s.brush);
-        SelectObject(dc, SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ);
+        let old_font = SelectObject(dc, SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ);
         label(
             dc,
             rect(w, 26, 16, 520, 24),
@@ -389,15 +393,29 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
             0x99a3ad,
             DT_SINGLELINE,
         );
-        let family = if s.draft.settings.typography.font_family.is_empty() {
-            ["Segoe UI", "Consolas", "Bahnschrift", "Arial"][s.draft.settings.typography.font]
+        let using_system = crate::typography::system_labels(
+            &s.draft.settings.typography,
+            s.draft.label_content.index(),
+        );
+        let font_line = if using_system {
+            let family = if s.draft.settings.typography.font_family.is_empty() {
+                ["Segoe UI", "Consolas", "Bahnschrift", "Arial"][s.draft.settings.typography.font]
+            } else {
+                &s.draft.settings.typography.font_family
+            };
+            let weight = if s.draft.settings.typography.bold {
+                " Bold"
+            } else {
+                ""
+            };
+            format!("Font: {family}{weight}  ·  size follows Font Scale")
         } else {
-            &s.draft.settings.typography.font_family
+            "Font: Built-in Pixel 5×7  ·  choose a font for system lettering".into()
         };
         label(
             dc,
             rect(w, 30, 452, 510, 20),
-            &format!("Font: {family}  ·  size follows Font Scale"),
+            &font_line,
             0xc9d1da,
             DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -415,6 +433,9 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
             0x7f8b98,
             DT_SINGLELINE,
         );
+        if !old_font.is_null() {
+            SelectObject(dc, old_font);
+        }
     }
 }
 unsafe fn choose_color(w: HWND, c: [u8; 3]) -> Result<Option<[u8; 3]>, String> {
@@ -445,6 +466,15 @@ unsafe fn choose_color(w: HWND, c: [u8; 3]) -> Result<Option<[u8; 3]>, String> {
     }
 }
 unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { proc_inner(w, m, wp, lp) })) {
+        Ok(value) => value,
+        Err(_) => unsafe {
+            EndDialog(w, 2);
+            1
+        },
+    }
+}
+unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         if m == WM_INITDIALOG {
             SetWindowLongPtrW(w, GWLP_USERDATA, lp);
@@ -521,19 +551,30 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             p
                         })
                     }),
-                    11 => crate::win_text::edit(&draft.custom_text, draft.settings.text_scale).map(
-                        |choice| {
+                    11 => {
+                        let t = &draft.settings.typography;
+                        crate::win_text::edit_for(
+                            &draft.custom_text,
+                            draft.settings.text_scale,
+                            t.font,
+                            t.bold,
+                            t.align,
+                            &t.font_family,
+                            w.cast(),
+                        )
+                        .map(|choice| {
                             choice.map(|text| {
                                 let mut p = draft;
                                 p.custom_text = text;
                                 p.label_content = LabelContent::CustomText;
                                 p
                             })
-                        },
-                    ),
-                    _ => crate::win_text::edit_template(
+                        })
+                    }
+                    _ => crate::win_text::edit_template_owned(
                         &draft.text_template,
                         draft.settings.text_scale,
+                        w.cast(),
                     )
                     .map(|choice| {
                         choice.map(|text| {
@@ -689,11 +730,12 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 }
                 let id = GetDlgCtrlID(lp as HWND);
                 if let Some(b) = s.bindings.iter().find(|b| b.id == id)
-                    && let Kind::Number(lo, _, step) = b.field.kind
+                    && let Kind::Number(lo, hi, step) = b.field.kind
                 {
                     let field = b.field;
                     let edit = b.edit;
-                    let value = lo + SendDlgItemMessageW(w, id, WM_USER, 0, 0) as f64 * step;
+                    let value = (lo + SendDlgItemMessageW(w, id, WM_USER, 0, 0) as f64 * step)
+                        .clamp(lo, hi);
                     match model::set(&mut s.draft, field.id, Value::Number(value)) {
                         Ok(()) => {
                             s.sync = true;
@@ -701,7 +743,10 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             s.sync = false;
                             schedule(w);
                         }
-                        Err(e) => s.status = e,
+                        Err(e) => {
+                            s.status = e;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
                     };
                 }
                 1
@@ -756,23 +801,15 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         Kind::Choice(_) if id == control && notify == CBN_SELCHANGE => Some(
                             Value::Popup(SendDlgItemMessageW(w, id, CB_GETCURSEL, 0, 0) as i32 + 1),
                         ),
-                        Kind::Number(lo, hi, step) if id == edit && notify == EN_KILLFOCUS => {
+                        Kind::Number(_, _, _) if id == edit && notify == EN_KILLFOCUS => {
                             match value_text(w, edit).replace(',', ".").parse::<f64>() {
-                                Ok(v) => {
-                                    SendDlgItemMessageW(
-                                        w,
-                                        control,
-                                        TBM_SETPOS,
-                                        1,
-                                        ((v.clamp(lo, hi) - lo) / step).round() as isize,
-                                    );
-                                    Some(Value::Number(v))
-                                }
+                                Ok(v) => Some(Value::Number(v)),
                                 Err(_) => {
                                     error = Some(
                                         "Enter a number; the previous valid value is retained."
                                             .into(),
                                     );
+                                    s.sync = true;
                                     text(
                                         w,
                                         edit,
@@ -785,6 +822,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                             },
                                         ),
                                     );
+                                    s.sync = false;
                                     None
                                 }
                             }
@@ -795,9 +833,22 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         if let Err(e) = model::set(&mut s.draft, field.id, value) {
                             error = Some(e);
                             if let Value::Number(v) = model::get(&s.draft, field.id) {
+                                s.sync = true;
                                 text(w, edit, &number(v));
+                                s.sync = false;
                             }
                         } else {
+                            if let (Kind::Number(lo, hi, step), Value::Number(v)) =
+                                (field.kind, value)
+                            {
+                                SendDlgItemMessageW(
+                                    w,
+                                    control,
+                                    TBM_SETPOS,
+                                    1,
+                                    ((v.clamp(lo, hi) - lo) / step).round() as isize,
+                                );
+                            }
                             schedule(w);
                         }
                     }

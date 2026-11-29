@@ -1,6 +1,9 @@
 //! Windows-owned text input and Unicode rasterization. No AE/project APIs.
 use crate::core::LabelRaster;
-use std::ffi::c_void;
+use std::{
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 type H = *mut c_void;
 #[repr(C)]
 #[derive(Default)]
@@ -268,11 +271,15 @@ struct DialogState {
     initial: Vec<u16>,
     result: Option<String>,
     font_scale: f32,
+    font: usize,
+    bold: bool,
+    align: usize,
+    family: String,
     template: bool,
 }
 unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isize) -> isize {
     // No AE callbacks are made from this window procedure.
-    unsafe {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
         if message == 0x0110 {
             SetWindowLongPtrW(window, -21, l);
             let state = &*(l as *const DialogState);
@@ -292,7 +299,15 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     if let Err(error) = if (*pointer).template {
                         crate::templates::Template::parse(&candidate).map(|_| ())
                     } else {
-                        rasterize(&candidate, (*pointer).font_scale).map(|_| ())
+                        rasterize_face(
+                            &candidate,
+                            (*pointer).font_scale,
+                            (*pointer).font,
+                            (*pointer).bold,
+                            (*pointer).align,
+                            &(*pointer).family,
+                        )
+                        .map(|_| ())
                     } {
                         MessageBoxW(
                             window,
@@ -317,16 +332,68 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
             return 1;
         }
         0
+    })) {
+        Ok(value) => value,
+        Err(_) => unsafe {
+            EndDialog(window, 0);
+            1
+        },
     }
 }
 
 pub fn edit(initial: &str, font_scale: f32) -> Result<Option<String>, String> {
-    edit_inner(initial, font_scale, false)
+    edit_inner(
+        initial,
+        font_scale,
+        0,
+        false,
+        0,
+        "",
+        false,
+        std::ptr::null_mut(),
+    )
+}
+pub(crate) fn edit_for(
+    initial: &str,
+    font_scale: f32,
+    font: usize,
+    bold: bool,
+    align: usize,
+    family: &str,
+    owner: H,
+) -> Result<Option<String>, String> {
+    edit_inner(initial, font_scale, font, bold, align, family, false, owner)
 }
 pub fn edit_template(initial: &str, font_scale: f32) -> Result<Option<String>, String> {
-    edit_inner(initial, font_scale, true)
+    edit_inner(
+        initial,
+        font_scale,
+        0,
+        false,
+        0,
+        "",
+        true,
+        std::ptr::null_mut(),
+    )
 }
-fn edit_inner(initial: &str, font_scale: f32, template: bool) -> Result<Option<String>, String> {
+pub(crate) fn edit_template_owned(
+    initial: &str,
+    font_scale: f32,
+    owner: H,
+) -> Result<Option<String>, String> {
+    edit_inner(initial, font_scale, 0, false, 0, "", true, owner)
+}
+#[allow(clippy::too_many_arguments)]
+fn edit_inner(
+    initial: &str,
+    font_scale: f32,
+    font: usize,
+    bold: bool,
+    align: usize,
+    family: &str,
+    template: bool,
+    owner: H,
+) -> Result<Option<String>, String> {
     // DLGTEMPLATE and DLGITEMTEMPLATE are DWORD aligned; field words are LE.
     fn word(b: &mut Vec<u8>, n: u16) {
         b.extend(n.to_le_bytes());
@@ -415,13 +482,22 @@ fn edit_inner(initial: &str, font_scale: f32, template: bool) -> Result<Option<S
         initial: wide(initial),
         result: None,
         font_scale,
+        font,
+        bold,
+        align,
+        family: family.into(),
         template,
+    };
+    let owner = if owner.is_null() {
+        unsafe { GetActiveWindow() }
+    } else {
+        owner
     };
     let result = unsafe {
         DialogBoxIndirectParamW(
             std::ptr::null_mut(),
             aligned.as_ptr().cast(),
-            GetActiveWindow(),
+            owner,
             Some(dialog_proc),
             &mut state as *mut _ as isize,
         )

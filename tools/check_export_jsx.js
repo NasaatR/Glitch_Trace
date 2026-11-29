@@ -13,7 +13,7 @@ function execute(options={}){
     comp.layer=function(index){assert(index>0&&index<=comp.items.length);return comp.items[index-1];};
     comp.layers={addNull(){const number=imports++;let expr='',times=[],values=[];const position={numKeys:0,
         get expression(){return expr;},set expression(value){expr=value;},
-        valueAtTime(t,pre){assert.strictEqual(pre,false);if(options.fail&&number===1)throw Error('Injected host failure');return vm.runInNewContext(expr,{time:t,thisComp:comp});},
+        valueAtTime(t,pre){assert.strictEqual(pre,false);if(options.fail&&number===1)throw Error('Injected host failure');const out=vm.runInNewContext(expr,{time:t,thisComp:comp});return options.threeD&&Array.isArray(out)?[out[0],out[1],0]:out;},
         setValuesAtTimes(ts,vs){assert(ts.every((n,i)=>Number.isFinite(n)&&(i===0||n>ts[i-1])));assert.equal(ts.length,vs.length);times=ts.slice();values=vs.map(v=>Array.from(v));this.numKeys=ts.length;},
         setInterpolationTypeAtKey(k,a,b){assert(k>=1&&k<=this.numKeys);assert.equal(a,'LINEAR');assert.equal(b,'LINEAR');},get result(){return{times,values,expr};}};
         const layer={property(name){assert.equal(name,'ADBE Transform Group');return{property(name){assert.equal(name,'ADBE Position');return position;}};},remove(){comp.items.splice(comp.items.indexOf(this),1);},position};
@@ -48,4 +48,5 @@ let outside=JSON.parse(JSON.stringify(baked));outside.regions[0].samples.push({c
 let duplicate=JSON.parse(JSON.stringify(baked));duplicate.regions[0].samples.push(duplicate.regions[0].samples[0]);assert(!execute({direct:true,data:duplicate}).error);checks++;
 let lifetime=JSON.parse(JSON.stringify(baked));lifetime.regions[0].out_time=lifetime.regions[0].in_time;let invalid=execute({direct:true,data:lifetime});assert(invalid.error);assert.equal(invalid.began,0);checks++;
 let rolled=execute({direct:true,remap:true,fail:true,data:baked});assert(rolled.error);assert.equal(rolled.comp.items.length,1);assert.equal(rolled.began,rolled.ended);checks++;
+let spatial3d=execute({direct:true,threeD:true,data:baked});assert(!spatial3d.error);assert.equal(spatial3d.comp.items.length,4);assert(spatial3d.comp.items.filter(l=>l!==spatial3d.source).every(l=>l.position.result.values.every(v=>v.length===2&&v.every(Number.isFinite))));checks++;
 process.stdout.write(JSON.stringify({checks,contract:'generated JSX import: forward/reverse transforms, source-index changes, keyframe sorting, legacy remap guard, complete comp-clock remap bake,125-frame animation,birth/death trims,ID4096,dedup,invalid clocks/lifetimes,rollback',after_effects_execution:'not run; Node contract mock only'},null,2)+'\n');

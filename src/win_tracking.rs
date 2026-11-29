@@ -242,7 +242,7 @@ impl ScanJob {
                     scale: self.range.scale,
                 },
                 ae::Time {
-                    value: end - tick,
+                    value: end.saturating_sub(tick).max(1),
                     scale: self.range.scale,
                 },
                 &self.timestamp,
@@ -302,12 +302,18 @@ impl ScanJob {
                             red, green, blue, ..
                         },
                     ) => self.preset.settings.key = [red as f32, green as f32, blue as f32, 1.],
-                    (1, OneD(v)) => self.preset.settings.threshold = v as f32,
-                    (2, OneD(v)) => self.preset.settings.blur = v as f32,
+                    (1, OneD(v)) if v.is_finite() => {
+                        self.preset.settings.threshold = (v as f32).clamp(0., 100.)
+                    }
+                    (2, OneD(v)) if v.is_finite() => {
+                        self.preset.settings.blur = (v as f32).clamp(0., 100.)
+                    }
                     (3, OneD(v)) if v.is_finite() && (1. ..=6.).contains(&v) => {
                         self.preset.settings.quality = v.round() as usize - 1
                     }
-                    (4, OneD(v)) => self.preset.settings.min_region_area = v as f32,
+                    (4, OneD(v)) if v.is_finite() => {
+                        self.preset.settings.min_region_area = (v as f32).clamp(0., 1_000_000.)
+                    }
                     _ => {
                         return Err(
                             "An animated detection parameter has an unsupported value".into()

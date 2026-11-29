@@ -188,9 +188,13 @@ impl Runner {
             match output {
                 Some(crate::win_tracking::Output::Script(s)) => execute(self.basic as *const _, self.id, &s),
                 Some(crate::win_tracking::Output::File(data)) => {
-                    match crate::win_export::choose_animation()? {
+                    let owner = ae::aegp::suites::Utility::new()
+                        .map_err(|e| format!("Export owner: {e:?}"))?
+                        .main_hwnd()
+                        .map_err(|e| format!("Export owner: {e:?}"))?;
+                    match crate::win_export::choose_animation_with_owner(owner.cast())? {
                         Some((path, format)) => {
-                            let progress=crate::win_progress::Progress::new(ae::aegp::suites::Utility::new().map_err(|e|format!("Export progress: {e:?}"))?.main_hwnd().map_err(|e|format!("Export owner: {e:?}"))?.cast())?;
+                            let progress = crate::win_progress::Progress::new(owner.cast())?;
                             if !progress.saving(data.regions.len()) || !crate::coordinate_file::save(&path, format, &data, &mut ||progress.pump())? {
                                 return Ok("Animation export cancelled; destination and layers unchanged".into());
                             }

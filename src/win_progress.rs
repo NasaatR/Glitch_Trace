@@ -1,7 +1,10 @@
 //! Main-thread cancelable progress window for one tracking pass.
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -36,7 +39,7 @@ fn template() -> Vec<u32> {
     t
 }
 unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
-    unsafe {
+    catch_unwind(AssertUnwindSafe(|| unsafe {
         if m == WM_INITDIALOG {
             SetWindowLongPtrW(w, GWLP_USERDATA, lp);
             return 1;
@@ -49,7 +52,8 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             return 1;
         }
         0
-    }
+    }))
+    .unwrap_or(0)
 }
 pub(crate) struct Progress {
     window: HWND,
@@ -185,9 +189,14 @@ impl Progress {
 impl Drop for Progress {
     fn drop(&mut self) {
         unsafe {
-            DestroyWindow(self.window);
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            // Re-enable owner before destroying the modal progress window so Windows
+            // keeps After Effects in the foreground instead of activating another app.
             if self.enabled {
                 EnableWindow(self.owner, 1);
+            }
+            DestroyWindow(self.window);
+            if self.enabled {
                 SetActiveWindow(self.owner);
             }
         }

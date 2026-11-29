@@ -953,7 +953,10 @@ fn export_current(
     i: ae::InData,
     _cache: &Mutex<LabelCache>,
 ) -> Result<Option<String>, String> {
-    let Some((path, format)) = crate::win_export::choose()? else {
+    let owner = ae::aegp::suites::Utility::new()
+        .and_then(|u| u.main_hwnd())
+        .unwrap_or(std::ptr::null_mut());
+    let Some((path, format)) = crate::win_export::choose_with_owner(owner.cast())? else {
         return Ok(None);
     };
     let run = sample_export(p, i)?;
@@ -1642,7 +1645,8 @@ impl AdobePluginGlobal for Plugin {
             }
             ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::EditTemplate=>{
                 let data=template_data(p)?;let scale=p.get(Params::TextScale)?.as_float_slider()?.value() as f32;
-                match crate::win_text::edit_template(&data.text,scale){
+                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
+                match crate::win_text::edit_template_owned(&data.text,scale,owner.cast()){
                     Ok(Some(text))=>{set_template_handle(p,ae::Handle::new(TemplateData{schema:1,text})?)?;let mut mode=p.get_mut(Params::LabelMode)?;mode.as_popup_mut()?.set_value(11);mode.set_value_changed();out.set_out_flag(ae::OutFlags::ForceRerender,true);},
                     Ok(None)=>{},Err(error)=>{out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
                 }
@@ -1652,10 +1656,21 @@ impl AdobePluginGlobal for Plugin {
             }
             ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::EditLabel=>{
                 let data = label_data(p)?;
-                let font_scale = p.get(Params::TextScale)?.as_float_slider()?.value() as f32;
-                match crate::win_text::edit(&data.text, font_scale) {
+                let current = settings_values(p)?;
+                let font_scale = current.text_scale;
+                let owner = ae::aegp::suites::Utility::new()
+                    .and_then(|u| u.main_hwnd())
+                    .unwrap_or(std::ptr::null_mut());
+                match crate::win_text::edit_for(
+                    &data.text,
+                    font_scale,
+                    current.typography.font,
+                    current.typography.bold,
+                    current.typography.align,
+                    &current.typography.font_family,
+                    owner.cast(),
+                ) {
                     Ok(Some(text)) => {
-                        let current=settings_values(p)?;
                         if let Err(error)=crate::win_text::rasterize_face(&text,font_scale,current.typography.font,current.typography.bold,current.typography.align,&current.typography.font_family){
                             out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);return Ok(());
                         }

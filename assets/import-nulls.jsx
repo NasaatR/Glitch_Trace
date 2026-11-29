@@ -22,7 +22,7 @@
  try{
   for(i=0;i<planned.length;i++){var p=planned[i],layer=comp.layers.addNull(comp.duration);created.push(layer);var id=String(p.index);while(id.length<3)id="0"+id;layer.name="GlitchTrace_"+id;layer.comment="GlitchTrace "+data.version+": tracked coordinates; "+source.name;var position=layer.property("ADBE Transform Group").property("ADBE Position"),times=[],values=[];
    // Constant-size per-key expression; no repeated whole-track search.
-   for(j=0;j<p.samples.length;j++){var sample=p.samples[j];times.push(sample.t);position.expression="var q=thisComp.layer("+source.index+").toComp(["+sample.p.join(",")+"],time);[q[0],q[1]];";var value=position.valueAtTime(sample.t,false);if(!value||value.length!==2||!finite(value[0])||!finite(value[1]))throw new Error("Source transform produced invalid coordinates.");values.push(value);}
+   for(j=0;j<p.samples.length;j++){var sample=p.samples[j];times.push(sample.t);position.expression="var q=thisComp.layer("+source.index+").toComp(["+sample.p.join(",")+"],time);[q[0],q[1]];";var value=position.valueAtTime(sample.t,false);if(!value||(value.length!==2&&value.length!==3)||!finite(value[0])||!finite(value[1]))throw new Error("Source transform produced invalid coordinates.");values.push([value[0],value[1]]);}
    position.expression="";position.setValuesAtTimes(times,values);layer.inPoint=p.inTime;layer.outPoint=p.outTime;for(j=1;j<=position.numKeys;j++)position.setInterpolationTypeAtKey(j,KeyframeInterpolationType.LINEAR,KeyframeInterpolationType.LINEAR);
   }
   var message="Created "+created.length+" GlitchTrace Nulls. Use Undo to remove the import.";if(!target)alert(message);return message;
