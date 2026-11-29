@@ -362,15 +362,16 @@ mod fault_tests {
     use super::*;
     #[test]
     fn failed_replacement_or_retirement_restores_original_files() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         for fail_at in [2, 5] {
             let p = std::env::temp_dir().join(format!(
-                "GlitchTrace-fault-{}-{}-{}",
+                "GlitchTrace-fault-{}-{fail_at}-{}-{}",
                 std::process::id(),
-                fail_at,
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             let app = p.join("plugins/GlitchTrace");
             let recovery = p.join("recovery");

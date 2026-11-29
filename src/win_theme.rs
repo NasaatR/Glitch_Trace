@@ -315,7 +315,11 @@ unsafe extern "system" fn button_subclass_proc(
                     SetWindowLongPtrW(hwnd, GWLP_WNDPROC, f as usize as isize);
                 }
                 drop(Box::from_raw(ptr));
-                return CallWindowProcW(orig, hwnd, msg, wp, lp);
+                return if orig.is_some() {
+                    CallWindowProcW(orig, hwnd, msg, wp, lp)
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                };
             }
             _ => {}
         }
@@ -739,5 +743,135 @@ mod tests {
         assert!(!focus_visible(ODS_FOCUS | ODS_NOFOCUSRECT));
         assert!(!focus_visible(ODS_FOCUS | ODS_DISABLED));
         assert!(!focus_visible(0));
+    }
+
+    #[test]
+    fn offscreen_gdi_renders_double_buffered_buttons_tabs_swatches_and_long_text() {
+        struct DibCanvas {
+            dc: HDC,
+            bitmap: HBITMAP,
+            old: HGDIOBJ,
+            bits: *mut u8,
+            len: usize,
+        }
+        impl Drop for DibCanvas {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.old.is_null() {
+                        SelectObject(self.dc, self.old);
+                    }
+                    if !self.bitmap.is_null() {
+                        DeleteObject(self.bitmap);
+                    }
+                    if !self.dc.is_null() {
+                        DeleteDC(self.dc);
+                    }
+                }
+            }
+        }
+        let (w, h) = (180i32, 36i32);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            bmiColors: [RGBQUAD::default(); 1],
+        };
+        let canvas = unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            assert!(!dc.is_null());
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                dc,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            assert!(!bitmap.is_null() && !bits.is_null());
+            let old = SelectObject(dc, bitmap);
+            DibCanvas {
+                dc,
+                bitmap,
+                old,
+                bits: bits.cast(),
+                len: (w * h * 4) as usize,
+            }
+        };
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let long_label = format!("Привет {}", "x".repeat(140));
+        unsafe {
+            draw_button_styled_inner(
+                canvas.dc,
+                rect,
+                "Apply",
+                ButtonKind::Primary,
+                ODS_FOCUS,
+                0.75,
+                true,
+                BG,
+            );
+            draw_button_styled_inner(
+                canvas.dc,
+                rect,
+                "Active Tab",
+                ButtonKind::Tab { active: true },
+                0,
+                0.5,
+                true,
+                BG,
+            );
+            draw_button_styled_inner(
+                canvas.dc,
+                rect,
+                "Hover Tab",
+                ButtonKind::Tab { active: false },
+                ODS_SELECTED,
+                0.8,
+                true,
+                BG,
+            );
+            let item = DRAWITEMSTRUCT {
+                CtlType: 0,
+                CtlID: 300,
+                itemID: 0,
+                itemAction: 0,
+                itemState: ODS_FOCUS,
+                hwndItem: std::ptr::null_mut(),
+                hDC: canvas.dc,
+                rcItem: rect,
+                itemData: 0,
+            };
+            draw_color_button(&item, &long_label, [0x4f, 0x95, 0xd6]);
+            draw_button_styled_inner(
+                canvas.dc,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                "Zero",
+                ButtonKind::Secondary,
+                0,
+                0.0,
+                false,
+                BG,
+            );
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts(canvas.bits, canvas.len);
+            assert!(pixels.iter().any(|&byte| byte != 0));
+        }
     }
 }

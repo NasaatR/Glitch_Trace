@@ -40,7 +40,8 @@ try {
     New-Item dist -ItemType Directory -Force | Out-Null
     Copy-Item target/release/glitchtrace.dll dist/GlitchTrace.aex -Force
     Copy-Item target/release/glitchtrace-diagnostics.exe dist/ -Force
-    Invoke-Checked 'python' @('tools/verify_pe.py','dist/GlitchTrace.aex')
+    $packageVersion = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches.Groups[1].Value)
+    Invoke-Checked 'python' @('tools/verify_pe.py','dist/GlitchTrace.aex','--version',$packageVersion)
     Invoke-Checked 'python' @('tools/check_windows_load.py','dist/GlitchTrace.aex')
     Invoke-Checked 'python' @('tools/collect_licenses.py')
     Invoke-Checked $iscc @('installer/GlitchTrace.iss')
@@ -71,7 +72,7 @@ try {
     if (Test-Path dist/docs) { Remove-Item dist/docs -Recurse -Force }
     Copy-Item docs dist/docs -Recurse
     $report = [ordered]@{
-        schema_version = 1; package_version = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches.Groups[1].Value)
+        schema_version = 1; package_version = $packageVersion
         build_id = $env:GLITCHTRACE_BUILD_SHA; target = 'Windows x64'; vendored_offline_build = [bool]$Offline
         source_checks = 'format, tests, clippy, release link'; pe_and_windows_load = 'passed'
         jsx_syntax = 'Acorn 8.15.0 ES3/script/allowReserved=never + AST gate; template and four generated host payloads passed'

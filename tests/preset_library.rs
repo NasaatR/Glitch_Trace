@@ -4,20 +4,34 @@ use glitchtrace::{
 };
 use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 fn temp() -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "GlitchTrace-library-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&p).unwrap();
-    p
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    for _ in 0..64 {
+        let p = std::env::temp_dir().join(format!(
+            "GlitchTrace-library-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&p) {
+            Ok(()) => return p,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create temp dir {}: {e}", p.display()),
+        }
+    }
+    panic!("exhausted unique temp directory attempts");
 }
 #[test]
 fn named_presets_support_unicode_update_rename_duplicate_delete_and_undo() {
@@ -211,4 +225,32 @@ fn unchanged_update_does_not_consume_undo_or_rewrite_the_library() {
     assert!(editor.store.library.presets.is_empty());
     assert!(!editor.can_undo());
     fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn concurrent_preset_stores_in_one_process_never_collide() {
+    const THREADS: usize = 8;
+    const ITERATIONS: usize = 16;
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let handles: Vec<_> = (0..THREADS)
+        .map(|tid| {
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                for step in 0..ITERATIONS {
+                    let dir = temp();
+                    let path = dir.join("Presets.json");
+                    let mut editor = Editor::new(Store::open(path.clone(), None).unwrap());
+                    let id = editor
+                        .change(|l| l.add(&format!("T{tid}-{step}"), Preset::default()))
+                        .unwrap();
+                    assert_eq!(Store::open(path, None).unwrap().library.presets.len(), 1);
+                    assert!(editor.store.library.get(&id).is_ok());
+                    fs::remove_dir_all(dir).unwrap();
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
 }

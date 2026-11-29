@@ -2,20 +2,30 @@
 mod file_ops;
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 fn temp() -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "GlitchTrace-install-test-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&p).unwrap();
-    p
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    for _ in 0..64 {
+        let p = std::env::temp_dir().join(format!(
+            "GlitchTrace-install-test-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&p) {
+            Ok(()) => return p,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create temp dir {}: {e}", p.display()),
+        }
+    }
+    panic!("exhausted unique temp directory attempts");
 }
 fn setup() -> (PathBuf, PathBuf, PathBuf, Vec<PathBuf>) {
     let base = temp();

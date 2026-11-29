@@ -167,15 +167,25 @@ mod tests {
     use std::cell::Cell;
     #[test]
     fn serializer_and_verification_errors_preserve_the_original_file() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "GlitchTrace-verification-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir(&directory).unwrap();
+        let directory = (0..64)
+            .find_map(|_| {
+                let candidate = std::env::temp_dir().join(format!(
+                    "GlitchTrace-verification-{}-{stamp}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => Some(candidate),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    Err(e) => panic!("create temp dir {}: {e}", candidate.display()),
+                }
+            })
+            .expect("exhausted unique temp directory attempts");
         let path = directory.join("export.csv");
         fs::write(&path, b"existing artist data").unwrap();
         let error = write_verified(&path, &mut || true, |writer| {

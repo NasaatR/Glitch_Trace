@@ -349,13 +349,15 @@ mod tests {
     use super::*;
     #[test]
     fn file_lock_excludes_other_writers_and_releases_on_close() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "GlitchTrace-lock-{}-{}",
+            "GlitchTrace-lock-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let first = FileLock::acquire(&path).unwrap();
         assert!(FileLock::acquire(&path).is_err());
