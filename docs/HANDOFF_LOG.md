@@ -446,3 +446,34 @@ commit. See PROVENANCE and CONTINUE for recorded anchors and safe O/S/G comparis
 - Local Linux 120-test evidence remains valid. No AE run/new stable host claim.
 - Main is connected canonical source again. Next product task: actual AE crash
   reproduction/retest; do not overwrite issued v4.6 GNU binaries with CI bytes.
+
+## 2026-11-29 — v4.6.1 audit, bugfixes and optimizations — Antigravity
+
+- Observed base: 91fe80f2dd5ec0665f9c40381b599831fb4ff82a (integrated v4.6).
+- Core/export/installer fixes: 6-decimal CSV precision (removing silent 3-decimal
+  clamp), `-0.0` normalization in procedural readouts, raster Data Bars text
+  hashing, tracking `Range::new` overflow & `tracking::export` finiteness/f64
+  velocity checks, atomic counters for same-tick `.pending`/recovery paths, and
+  64 MiB candidate AEX scan cap.
+- Performance (bit-identical `benchmark_core` hashes across all 4 1080p/4K cases):
+  zero-blur single-pass `mask()` (1.81x–1.84x faster), `detect_min_area` mask-first
+  & 8-byte zero-skip, `Coverage` zero-skip/lazy/slice/hollow-box borders (1.29x–1.93x
+  faster renders), `O(active)` tracking association, and clipped/null-checked
+  read-only AE pixel marshalling (`frame::overlap_rect`).
+- Win32/AE/JSX hardening: `Progress::drop` re-enables owner before `DestroyWindow`;
+  `catch_unwind` on Win32 dialog procs; `Edit Text` active-font validation & explicit
+  owner HWNDs; Style Studio slider clamp, `EN_KILLFOCUS` ordering, GDI font restore
+  and font-mode label; animated AEGP slider clamping; 2D/3D spatial `Position`
+  acceptance in `assets/import-nulls.jsx`; native Windows GNU PiPL/`VERSIONINFO`
+  embedding in `build.rs`.
+- Version bumped coherently to `4.6.1` (`Cargo.toml`, `Cargo.lock`, `installer/version.iss`,
+  `RELEASE_NOTES.md`, `INSTALL-NOTICE.txt`). Issued v4.6 GNU packages remain
+  immutable. All 134 `Params`, 83 mapped settings and factory defaults remain
+  unchanged.
+- Local Windows x64 checks: 129 Rust tests (including native Win32 GDI/FileLock),
+  fmt, clippy (`-D warnings`), parameter compatibility, version check, 3 handoff
+  tests, 20 generated-JSX Node contracts, 7 ES3 self-tests + 5 generated JSX gates,
+  release DLL link, PE/PiPL and real Windows `LoadLibraryW`/`FreeLibrary` passed.
+- Gaps/next: Windows CI validation + actual AE nine-Null crash retest, host UI/
+  SmartFX/tracking acceptance, and staged GPU/MFR/reference parity remain open.
+- Session: ready for next session; owner none.

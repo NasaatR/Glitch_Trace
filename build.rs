@@ -82,15 +82,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build_support/windows_pipl.rs");
     println!("cargo:rerun-if-env-changed=GLITCHTRACE_WINDRES");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
-        && std::env::var("HOST").unwrap() != std::env::var("TARGET").unwrap()
+        && (std::env::var("HOST").unwrap() != std::env::var("TARGET").unwrap()
+            || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu"))
     {
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let bytes = windows_pipl::encode(&properties);
-        std::fs::write(out.join("GlitchTrace.pipl"), bytes).unwrap();
-        let mut rc = format!(
-            "16000 PiPL \"{}\"\n",
-            out.join("GlitchTrace.pipl").display()
-        );
+        let pipl_path = out.join("GlitchTrace.pipl");
+        std::fs::write(&pipl_path, bytes).unwrap();
+        let pipl_rc_path = pipl_path.to_string_lossy().replace('\\', "/");
+        let mut rc = format!("16000 PiPL \"{pipl_rc_path}\"\n");
         rc.push_str(&format!(
             r#"
 1 VERSIONINFO
@@ -123,8 +123,14 @@ END
         ));
         std::fs::write(out.join("GlitchTrace.rc"), rc).unwrap();
         let object = out.join("GlitchTrace-resource.o");
-        let windres = std::env::var("GLITCHTRACE_WINDRES")
-            .unwrap_or_else(|_| "x86_64-w64-mingw32-windres".into());
+        let default_windres = if std::env::var("HOST").unwrap() == std::env::var("TARGET").unwrap()
+        {
+            "windres"
+        } else {
+            "x86_64-w64-mingw32-windres"
+        };
+        let windres =
+            std::env::var("GLITCHTRACE_WINDRES").unwrap_or_else(|_| default_windres.into());
         let status = std::process::Command::new(windres)
             .arg("-i")
             .arg(out.join("GlitchTrace.rc"))

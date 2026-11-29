@@ -1,5 +1,68 @@
 # GlitchTrace project state
 
+## v4.6.1 audit, bugfixes & optimizations — 2026-11-29 (Antigravity)
+
+Autonomous native Windows audit and stabilization pass on top of integrated v4.6
+(`91fe80f2dd5ec0665f9c40381b599831fb4ff82a`). Version advances cleanly to `4.6.1`
+(`v4.6.1`, Windows `4.6.1.0`, PiPL `4.6.1 Release build 0`); previously issued
+v4.6 GNU binaries remain immutable. All 134 existing `Params` names/ordinals/disk
+IDs, 83 mapped settings, bundled factory defaults and installer AppId are preserved.
+
+### Fixes & hardening
+- **CSV precision (`src/coordinate_export.rs`):** fixed `numeric()` truncation to
+  3 decimals caused by delegating to `templates::number(_, 6)` (which clamps to 3);
+  now outputs full 6-decimal precision (preserving 23.976/29.97 fps comp clocks)
+  with `-0` normalized to `0`.
+- **Readouts & Data Bars (`src/typography.rs`, `src/core.rs`):** normalized `-0.0`
+  in `typography::readout`, avoided `usize` canvas area multiplication overflow,
+  and preserved `LabelLayout.text` for system/custom/template rasters so Data Bars
+  (`decoration == 4`) hash the actual label text.
+- **Tracking & file safety (`src/tracking.rs`, `src/presets.rs`, `installer/file_ops.rs`):**
+  guarded `Range::new` against extreme float-to-`i64` overflow, added finiteness
+  checks and `f64` velocity computation in `tracking::export`, added atomic sequence
+  counters to same-tick `.pending` / recovery session names, and capped candidate
+  duplicate AEX scan reads at 64 MiB.
+- **Win32 UI, AE tracking & JSX (`src/win_progress.rs`, `src/win_text.rs`,
+  `src/win_style.rs`, `src/win_export.rs`, `src/win_nulls.rs`, `src/win_tracking.rs`,
+  `src/host.rs`, `assets/import-nulls.jsx`):** re-enable modal owner before
+  `DestroyWindow` in `Progress::drop` (preserves AE Z-order); added `catch_unwind`
+  guards to all Win32 dialog procs; validate `Edit Text` inside the dialog against
+  the active font face/bold/align and pass explicit owner HWNDs; clamped Style
+  Studio slider endpoints, fixed `EN_KILLFOCUS` validation/slider ordering,
+  restored GDI font selection in `paint()`, and displayed built-in vs system font
+  status accurately; clamped finite animated AEGP slider streams to declared bounds;
+  widened `import-nulls.jsx` `Position` validation to accept both 2- and 3-element
+  spatial arrays while emitting `[x, y]`.
+- **Native Windows GNU PiPL build (`build.rs`):** fixed native `x86_64-pc-windows-gnu`
+  builds where `HOST == TARGET` skipped `windres` + `rustc-link-arg-cdylib`, causing
+  GNU `ld` to drop `winres`'s static resource archive and omit PiPL/`VERSIONINFO`.
+
+### Performance (100% bit-exact output verified on `benchmark_core`)
+- **`src/core.rs`:** zero-blur single-pass `mask()` without `Vec<f32>` distance
+  allocation; `detect_min_area` checks mask before `visited` with 8-byte zero-skip
+  at `step == 1`; lazy `Coverage` allocation, zero-skip `Coverage::composite`,
+  slice-based `Coverage::region`, and 4-strip hollow box border rendering.
+- **Local Windows x64 (`benchmark_core -- 5`, identical output hashes):**
+  - `1080p_sparse` (`ec4b117715335c8c`): mask `7.685 -> 4.247 ms` (1.81x), render `28.767 -> 14.891 ms` (1.93x)
+  - `1080p_blur8` (`54a5d636bb27c0c1`): mask `15.001 -> 13.512 ms` (1.11x), render `36.911 -> 24.708 ms` (1.49x)
+  - `4k_sparse` (`e22afdf51e5198e0`): mask `32.078 -> 17.397 ms` (1.84x), render `116.723 -> 75.597 ms` (1.54x)
+  - `4k_blur8` (`00134a8bfece6dda`): mask `61.151 -> 57.194 ms` (1.07x), render `146.269 -> 113.009 ms` (1.29x)
+- **`src/tracking.rs`:** `Tracker::push` associates over active track slots
+  (`O(active)`) rather than `self.tracks.len()` (up to 4096 historical tracks).
+- **`src/frame.rs`, `src/host.rs`:** clipped `overlap_rect` helper eliminates
+  per-pixel `source_index` calls, hoists bit-depth dispatch, checks null/stride
+  bounds, and reads AE input worlds via immutable pointers (`read_unaligned`).
+
+### Checks & open host gates
+- Local Windows x64 (Rust `1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64):
+  129 Windows Rust tests, `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`,
+  `release_version.py --check`, `check_parameter_compat.py`, 3 Python handoff tests,
+  20 generated-JSX Node contract checks, 7 Acorn ES3 self-tests + 5 final JSX gates,
+  release DLL link, PE/PiPL and real Windows `LoadLibraryW`/`FreeLibrary` passed.
+- Windows CI (`windows-2025` MSVC + Inno Setup 6) validates the pushed head.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR and reference
+  comparison remain OPEN.
+
 ## Account A integration — 2026-11-29
 
 The owner returned complete Account B source and explicitly requested GitHub update.
@@ -124,7 +187,7 @@ visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61
 
 ## Sequential session handoff
 
-- Status: **v4.6 full-range export and association repair; actual AE/crash retest open**.
+- Status: **v4.6.1 bugfixes, CPU/tracking optimizations and Win32/JSX hardening; actual AE/crash retest open**.
 - Current route: originating account handles GitHub; receiving account works from a private archive without GitHub. One writer at a time.
 - Observed source head before this documentation handoff:
   aff2c833adb03ec35cc0a71ecb654b2e1822cfc7.
@@ -141,7 +204,7 @@ visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61
 - Rust native AE effect via locked after-effects 0.4.0 / sys 0.4.0 and pipl 0.1.1.
 - CPU 8/16/32-bpc SmartFX path now implemented; no GPU/MFR flags without their implementation/host acceptance.
 - New effect identity: Nasaat GlitchTrace, Effects > Nasaat > GlitchTrace.
-- Current product: GlitchTrace v4.6 / Cargo 4.6.0 / Windows numeric 4.6.0.0 / PiPL 4.6.0 Release build 0. Cargo.toml drives display/package metadata. Old issued assets remain immutable; future fixes use 4.6.x and compatible features 4.7+, not an automatic major increment.
+- Current product: GlitchTrace v4.6.1 / Cargo 4.6.1 / Windows numeric 4.6.1.0 / PiPL 4.6.1 Release build 0. Cargo.toml drives display/package metadata. Old issued assets remain immutable; future fixes use 4.6.x and compatible features 4.7+, not an automatic major increment.
 - main push builds a Windows installer/portable ZIP and creates the first preview
   release only after checks. Published release assets are never overwritten.
 

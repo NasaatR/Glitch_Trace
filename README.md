@@ -1,10 +1,11 @@
 # GlitchTrace
 
-Canonical source now includes the returned Account B **v4.6** implementation.
-See [integration record](docs/validation/integration-2026-11-29.md) and
-[project state](PROJECT_STATE.md). Windows CI artifacts validate this source;
-they do not replace the already-issued v4.6 GNU installer. The reported AE crash
-after Null creation still needs a real host retest.
+Canonical source is at **v4.6.1** (building on the integrated Account B v4.6
+source with bugfixes, CPU/tracking optimizations and Win32/JSX hardening).
+See [release notes](docs/RELEASE_NOTES.md),
+[integration record](docs/validation/integration-2026-11-29.md) and
+[project state](PROJECT_STATE.md). Previously issued v4.6 GNU packages remain
+immutable; the reported AE crash after Null creation still needs a real host retest.
 
 
 ## v4.6 animated Nulls and full-range export
