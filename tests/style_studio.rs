@@ -120,7 +120,7 @@ fn native_studio_template_is_aligned_complete_and_has_a_system_font() {
     let word = |at| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let dword = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     assert_eq!(word(8), 0);
-    assert_eq!([word(10), word(12), word(14), word(16)], [0, 0, 650, 365]);
+    assert_eq!([word(10), word(12), word(14), word(16)], [0, 0, 700, 375]);
     assert!(dword(0) & 0x40 != 0);
     assert_eq!(word(18), 0);
     assert_eq!(word(20), 0);
@@ -143,4 +143,73 @@ fn native_studio_template_is_aligned_complete_and_has_a_system_font() {
         .unwrap(),
         "Segoe UI"
     );
+}
+
+#[test]
+fn segmented_vs_dropdown_semantics_resets_history_and_arrow_controls_work() {
+    use glitchtrace::style_editor::{ChoiceStyle, HistoryStack, Kind};
+
+    let line_fields = style_editor::fields(4);
+    assert!(line_fields.iter().any(|f| f.id == Params::ArrowAngle));
+    assert!(line_fields.iter().any(|f| f.id == Params::ArrowFilled));
+
+    let text_fields = style_editor::fields(0);
+    let label_mode = text_fields
+        .iter()
+        .find(|f| f.id == Params::LabelMode)
+        .unwrap();
+    assert_eq!(label_mode.choice_style(), Some(ChoiceStyle::Dropdown));
+    let label_align = text_fields
+        .iter()
+        .find(|f| f.id == Params::LabelAlign)
+        .unwrap();
+    assert_eq!(label_align.choice_style(), Some(ChoiceStyle::Segmented));
+
+    let mut p = Preset::default();
+    let prev = p.clone();
+    style_editor::set(&mut p, Params::ArrowAngle, Value::Number(45.)).unwrap();
+    style_editor::set(&mut p, Params::ArrowFilled, Value::Toggle(false)).unwrap();
+    assert_eq!(
+        style_editor::get(&p, Params::ArrowAngle),
+        Value::Number(45.)
+    );
+    assert_eq!(
+        style_editor::get(&p, Params::ArrowFilled),
+        Value::Toggle(false)
+    );
+    let mut history = HistoryStack::new(16);
+    history.record(prev.clone(), &p);
+    let undone = history.undo(&p).unwrap();
+    assert_eq!(
+        style_editor::get(&undone, Params::ArrowAngle),
+        style_editor::get(&prev, Params::ArrowAngle)
+    );
+    let redone = history.redo(&undone).unwrap();
+    assert_eq!(
+        style_editor::get(&redone, Params::ArrowAngle),
+        Value::Number(45.)
+    );
+
+    style_editor::reset_field(&mut p, Params::ArrowAngle).unwrap();
+    assert_eq!(
+        style_editor::get(&p, Params::ArrowAngle),
+        style_editor::get(&prev, Params::ArrowAngle)
+    );
+    assert_eq!(
+        style_editor::get(&p, Params::ArrowFilled),
+        Value::Toggle(false)
+    );
+    style_editor::reset_page(&mut p, 4).unwrap();
+    assert_eq!(
+        style_editor::get(&p, Params::ArrowFilled),
+        style_editor::get(&prev, Params::ArrowFilled)
+    );
+
+    for page in 0..style_editor::PAGES.len() {
+        for f in style_editor::fields(page) {
+            if let Kind::Choice(opts) = f.kind {
+                assert!(!opts.is_empty());
+            }
+        }
+    }
 }

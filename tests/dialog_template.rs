@@ -15,7 +15,7 @@ fn native_preset_dialog_has_all_controls_aligned_inside_the_window() {
             }
         }
     }
-    assert_eq!(word(8), 15);
+    assert_eq!(word(8), 18);
     let width = word(14);
     let height = word(16);
     assert!(dword(0) & 0x40 != 0);
@@ -44,7 +44,9 @@ fn native_preset_dialog_has_all_controls_aligned_inside_the_window() {
         p += 2 + usize::from(extra);
     }
     assert!(bytes.len() - p < 4);
-    for id in [1, 2, 100, 101, 102, 110, 111, 112, 113, 114, 115, 116, 117] {
-        assert_eq!(ids.iter().filter(|v| **v == id).count(), 1);
+    for id in [
+        1, 2, 100, 101, 102, 103, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119,
+    ] {
+        assert_eq!(ids.iter().filter(|v| **v == id).count(), 1, "id {id}");
     }
 }

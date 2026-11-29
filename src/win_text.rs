@@ -1,10 +1,28 @@
-//! Windows-owned text input and Unicode rasterization. No AE/project APIs.
-use crate::core::LabelRaster;
+//! Windows-owned text input, template chip editor, inline validation, and Unicode rasterization. No AE/project APIs.
+use crate::core::{Box2, LabelRaster};
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
 type H = *mut c_void;
+
+const TEMPLATE_CHIPS: [&str; 13] = [
+    "{index}",
+    "{x}",
+    "{y}",
+    "{cx}",
+    "{cy}",
+    "{width}",
+    "{height}",
+    "{area}",
+    "{speed:1}",
+    "{vx:1}",
+    "{vy:1}",
+    "{frame}",
+    "{time:2}",
+];
+const ID_CHIP_BASE: usize = 200;
+
 #[repr(C)]
 #[derive(Default)]
 struct Rect {
@@ -66,7 +84,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn DrawTextW(dc: H, text: *const u16, length: i32, rect: *mut Rect, format: u32) -> i32;
     fn GetActiveWindow() -> H;
-    fn MessageBoxW(owner: H, text: *const u16, title: *const u16, flags: u32) -> i32;
     fn DialogBoxIndirectParamW(
         instance: H,
         template: *const c_void,
@@ -276,9 +293,12 @@ struct DialogState {
     align: usize,
     family: String,
     template: bool,
+    status: String,
+    status_is_error: bool,
     bg_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
     edit_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
 }
+
 impl Drop for DialogState {
     fn drop(&mut self) {
         unsafe {
@@ -291,16 +311,83 @@ impl Drop for DialogState {
         }
     }
 }
+
+fn format_template_preview(candidate: &str) -> Result<String, String> {
+    let parsed = crate::templates::Template::parse(candidate)?;
+    let ctx = crate::templates::Context {
+        bounds: Box2 {
+            x0: 110.0,
+            y0: 125.0,
+            x1: 192.0,
+            y1: 187.0,
+        },
+        index: 0,
+        scale: [1.0, 1.0],
+        origin: [0.0, 0.0],
+        canvas: [640, 400],
+        velocity: Some([40.0, -14.0]),
+        frame: 25.0,
+        time: 1.0,
+        decimals: 1,
+    };
+    let expanded = parsed.format(&ctx)?;
+    Ok(format!("Preview: {}", expanded.replace('\n', " ↵ ")))
+}
+
+fn validate_live(state: &mut DialogState, candidate: &str) -> bool {
+    if state.template {
+        match format_template_preview(candidate) {
+            Ok(preview) => {
+                state.status = preview;
+                state.status_is_error = false;
+                true
+            }
+            Err(err) => {
+                state.status = err;
+                state.status_is_error = true;
+                false
+            }
+        }
+    } else {
+        let lines = candidate
+            .lines()
+            .count()
+            .max(usize::from(!candidate.is_empty()));
+        let chars = candidate.chars().count();
+        state.status = format!("{chars} chars · {lines} line(s) · Ctrl+A selects all");
+        state.status_is_error = false;
+        true
+    }
+}
+
+unsafe fn read_candidate(window: H) -> String {
+    unsafe {
+        let mut buffer = [0u16; 4097];
+        let n = GetDlgItemTextW(window, 100, buffer.as_mut_ptr(), buffer.len() as i32) as usize;
+        String::from_utf16_lossy(&buffer[..n])
+    }
+}
+
 unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isize) -> isize {
-    use crate::win_theme::{self, BG, ButtonKind, EDIT, TEXT_PRIMARY, TEXT_SECONDARY, color};
+    use crate::win_theme::{
+        self, BG, ButtonKind, EDIT, EM_REPLACESEL, ERROR_BG, ERROR_BORDER, ERROR_TEXT, PANEL,
+        PANEL_BORDER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, color,
+    };
     use windows_sys::Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::{HDC, SetBkColor, SetTextColor as GdiSetTextColor},
+        Foundation::{HWND, RECT},
+        Graphics::Gdi::{
+            BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_END_ELLIPSIS,
+            DT_LEFT, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject as GdiDeleteObject, FillRect,
+            HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject as GdiSelectObject, SetBkColor,
+            SetTextColor as GdiSetTextColor,
+        },
         UI::{
             Controls::DRAWITEMSTRUCT,
+            Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
-                BS_OWNERDRAW, GWL_STYLE, GetDlgItem, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
-                WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+                BS_OWNERDRAW, EN_CHANGE, GWL_STYLE, GetClientRect, GetDlgItem, WM_CTLCOLORBTN,
+                WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
+                WM_PAINT,
             },
         },
     };
@@ -321,14 +408,34 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     win_theme::attach_interactive_button(btn);
                 }
             }
-            let state = &*(l as *const DialogState);
+            for idx in 0..TEMPLATE_CHIPS.len() {
+                let chip = GetDlgItem(window as HWND, (ID_CHIP_BASE + idx) as i32);
+                if !chip.is_null() {
+                    let style = GetWindowLongPtrW(chip.cast(), GWL_STYLE);
+                    SetWindowLongPtrW(
+                        chip.cast(),
+                        GWL_STYLE,
+                        (style & !0xf) | BS_OWNERDRAW as isize,
+                    );
+                    win_theme::attach_interactive_button(chip);
+                }
+            }
+            let edit = GetDlgItem(window as HWND, 100);
+            if !edit.is_null() {
+                win_theme::apply_control_theme(edit, "DarkMode_Explorer");
+                win_theme::attach_edit_enhancements(edit, window as HWND, 100, 0);
+            }
+            let state = &mut *(l as *mut DialogState);
             SendDlgItemMessageW(window, 100, 0x00c5, 4096, 0); // EM_SETLIMITTEXT
             SetDlgItemTextW(window, 100, state.initial.as_ptr());
+            let initial_str = read_candidate(window);
+            validate_live(state, &initial_str);
             return 1;
         }
         let pointer = GetWindowLongPtrW(window, -21) as *mut DialogState;
         if !pointer.is_null() {
             match message {
+                WM_ERASEBKGND => return 1,
                 WM_CTLCOLORDLG => return (*pointer).bg_brush as isize,
                 WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                     let dc = w as HDC;
@@ -355,18 +462,98 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     win_theme::draw_button_item(d, &title, kind);
                     return 1;
                 }
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let dc = BeginPaint(window as HWND, &mut ps);
+                    let mut r = RECT::default();
+                    GetClientRect(window as HWND, &mut r);
+                    let mem = CreateCompatibleDC(dc);
+                    let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+                    let draw = |target_dc: HDC| {
+                        FillRect(target_dc, &r, (*pointer).bg_brush);
+                        let (sx, sy) = if (*pointer).template {
+                            (r.right as f32 / 340.0, r.bottom as f32 / 206.0)
+                        } else {
+                            (r.right as f32 / 320.0, r.bottom as f32 / 166.0)
+                        };
+                        let sr = |x: i32, y: i32, ww: i32, hh: i32| RECT {
+                            left: (x as f32 * sx) as i32,
+                            top: (y as f32 * sy) as i32,
+                            right: ((x + ww) as f32 * sx) as i32,
+                            bottom: ((y + hh) as f32 * sy) as i32,
+                        };
+                        let status_rc = if (*pointer).template {
+                            sr(8, 138, 324, 32)
+                        } else {
+                            sr(8, 108, 304, 24)
+                        };
+                        let (s_bg, s_border, s_fg) = if (*pointer).status_is_error {
+                            (ERROR_BG, ERROR_BORDER, ERROR_TEXT)
+                        } else {
+                            (PANEL, PANEL_BORDER, TEXT_MUTED)
+                        };
+                        win_theme::rounded_rect(target_dc, status_rc, 6, s_bg, Some(s_border));
+                        let mut inner = status_rc;
+                        inner.left += 8;
+                        inner.right -= 8;
+                        inner.top += 3;
+                        inner.bottom -= 3;
+                        win_theme::draw_text(
+                            target_dc,
+                            inner,
+                            &(*pointer).status,
+                            s_fg,
+                            DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
+                        );
+                    };
+                    if !mem.is_null() && !bmp.is_null() {
+                        let old = GdiSelectObject(mem, bmp.cast());
+                        draw(mem);
+                        BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+                        GdiSelectObject(mem, old);
+                    } else {
+                        draw(dc);
+                    }
+                    if !bmp.is_null() {
+                        GdiDeleteObject(bmp.cast());
+                    }
+                    if !mem.is_null() {
+                        DeleteDC(mem);
+                    }
+                    windows_sys::Win32::Graphics::Gdi::EndPaint(window as HWND, &ps);
+                    return 1;
+                }
                 _ => {}
             }
         }
         if message == 0x0111 {
             let id = w & 0xffff;
+            let notify = (w >> 16) as u32;
+            if id == 100 && notify == EN_CHANGE && !pointer.is_null() {
+                let candidate = read_candidate(window);
+                validate_live(&mut *pointer, &candidate);
+                InvalidateRect(window as HWND, std::ptr::null(), 0);
+                return 1;
+            }
+            if (ID_CHIP_BASE..ID_CHIP_BASE + TEMPLATE_CHIPS.len()).contains(&id)
+                && !pointer.is_null()
+            {
+                let token = TEMPLATE_CHIPS[id - ID_CHIP_BASE];
+                let wtok = wide(token);
+                SendDlgItemMessageW(window, 100, EM_REPLACESEL, 1, wtok.as_ptr() as isize);
+                let edit = GetDlgItem(window as HWND, 100);
+                if !edit.is_null() {
+                    SetFocus(edit);
+                }
+                let candidate = read_candidate(window);
+                validate_live(&mut *pointer, &candidate);
+                InvalidateRect(window as HWND, std::ptr::null(), 0);
+                return 1;
+            }
             if id == 1 {
                 if !pointer.is_null() {
-                    let mut buffer = [0u16; 4097];
-                    let n = GetDlgItemTextW(window, 100, buffer.as_mut_ptr(), buffer.len() as i32)
-                        as usize;
-                    let candidate = String::from_utf16_lossy(&buffer[..n]);
-                    if let Err(error) = if (*pointer).template {
+                    let candidate = read_candidate(window);
+                    if let Err(err) = if (*pointer).template {
                         crate::templates::Template::parse(&candidate).map(|_| ())
                     } else {
                         rasterize_face(
@@ -379,13 +566,10 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                         )
                         .map(|_| ())
                     } {
-                        MessageBoxW(
-                            window,
-                            wide(&error).as_ptr(),
-                            wide("GlitchTrace — Text").as_ptr(),
-                            0x30,
-                        );
-                        return 1; // Keep the draft/editor open; original parameter stays intact.
+                        (*pointer).status = err;
+                        (*pointer).status_is_error = true;
+                        InvalidateRect(window as HWND, std::ptr::null(), 0);
+                        return 1; // Keep editor open with inline error banner; original parameter intact.
                     }
                     (*pointer).result = Some(candidate);
                 }
@@ -494,8 +678,14 @@ fn edit_inner(
     let mut bytes = Vec::new();
     dword(&mut bytes, 0x80c8_00c0);
     dword(&mut bytes, 0);
-    word(&mut bytes, 4);
-    for n in [0, 0, 300, 134] {
+    let item_count = if template {
+        4 + TEMPLATE_CHIPS.len() as u16
+    } else {
+        4
+    };
+    word(&mut bytes, item_count);
+    let (dw, dh) = if template { (340, 206) } else { (320, 166) };
+    for n in [0, 0, dw, dh] {
         word(&mut bytes, n);
     }
     word(&mut bytes, 0);
@@ -510,35 +700,74 @@ fn edit_inner(
     );
     word(&mut bytes, 9);
     text(&mut bytes, "Segoe UI");
-    item(
-        &mut bytes,
-        0x5000_0000,
-        [8, 7, 284, 12],
-        0xffff,
-        0x0082,
-        if template {
-            "{index} {x} {y} {width} {height} {speed:1} {frame} {time:2}"
-        } else {
-            "Enter text. Line breaks and Cyrillic are supported."
-        },
-    );
-    item(&mut bytes, 0x50a1_1044, [8, 23, 284, 78], 100, 0x0081, "");
-    item(
-        &mut bytes,
-        0x5001_0001,
-        [184, 110, 52, 16],
-        1,
-        0x0080,
-        "Apply",
-    );
-    item(
-        &mut bytes,
-        0x5001_0000,
-        [240, 110, 52, 16],
-        2,
-        0x0080,
-        "Cancel",
-    );
+    if template {
+        item(
+            &mut bytes,
+            0x5000_0000,
+            [8, 7, 324, 12],
+            0xffff,
+            0x0082,
+            "Click variable to insert ({{ and }} for literal braces):",
+        );
+        for (i, chip) in TEMPLATE_CHIPS.iter().enumerate() {
+            let (x, y, ww) = if i < 7 {
+                (8 + i as u16 * 46, 22, 44)
+            } else {
+                (8 + (i as u16 - 7) * 54, 40, 52)
+            };
+            item(
+                &mut bytes,
+                0x5001_0000,
+                [x, y, ww, 15],
+                (ID_CHIP_BASE + i) as u16,
+                0x0080,
+                chip,
+            );
+        }
+        item(&mut bytes, 0x50a1_1044, [8, 60, 324, 72], 100, 0x0081, "");
+        item(
+            &mut bytes,
+            0x5001_0001,
+            [218, 178, 56, 18],
+            1,
+            0x0080,
+            "Apply",
+        );
+        item(
+            &mut bytes,
+            0x5001_0000,
+            [278, 178, 56, 18],
+            2,
+            0x0080,
+            "Cancel",
+        );
+    } else {
+        item(
+            &mut bytes,
+            0x5000_0000,
+            [8, 7, 304, 12],
+            0xffff,
+            0x0082,
+            "Enter text. Line breaks and Cyrillic are supported.",
+        );
+        item(&mut bytes, 0x50a1_1044, [8, 22, 304, 80], 100, 0x0081, "");
+        item(
+            &mut bytes,
+            0x5001_0001,
+            [200, 140, 54, 18],
+            1,
+            0x0080,
+            "Apply",
+        );
+        item(
+            &mut bytes,
+            0x5001_0000,
+            [258, 140, 54, 18],
+            2,
+            0x0080,
+            "Cancel",
+        );
+    }
     // Vec<u32> guarantees native DWORD alignment for the template pointer.
     let mut aligned = vec![0u32; bytes.len().div_ceil(4)];
     unsafe {
@@ -557,6 +786,8 @@ fn edit_inner(
         align,
         family: family.into(),
         template,
+        status: String::new(),
+        status_is_error: false,
         bg_brush: unsafe {
             windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(crate::win_theme::color(
                 crate::win_theme::BG,

@@ -1,5 +1,56 @@
 # GlitchTrace project state
 
+## v4.6.2 Style Studio UX, strict R=G=B monochrome & workflow upgrade — 2026-11-30 (Antigravity)
+
+Win32 UI/UX standards upgrade on top of `v4.6.1` (`7bc1b7129c8f9c13443ecc0384c6f75e9541d6a3`).
+Version advances cleanly to `4.6.2` (`v4.6.2`, Windows `4.6.2.0`, PiPL `4.6.2 Release build 0`);
+all previously issued v4.6 GNU and v4.6.1 CI artifacts remain immutable. All 134 `Params`
+names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId`
+remain unchanged.
+
+### UI/UX & feature upgrades
+- **Strict R=G=B monochrome theme (`src/win_theme.rs`, `src/win_progress.rs`, `src/win_style.rs`):**
+  replaced all blue/slate-tinted neutrals with exact equal-channel grays (`#121212` canvas,
+  `#1B1B1B` panel, `#222222` inputs, `#2C2C2C`–`#545454` borders, `#F0F0F0`/`#C4C4C4`/`#8E8E8E`
+  text, neutral preview grids), verified by an automated `R==G==B` invariant test. Applied
+  `DarkMode_CFD`/`DarkMode_Explorer` via `uxtheme.dll`, owner-draw dark combo/listbox popups,
+  and unthemed dark `msctls_progress32` colors.
+- **Control semantics & Style Studio layout (`src/style_editor.rs`, `src/win_style.rs`):**
+  converted 2–5 option choices (`LabelAlign`, `LabelStyle`, `LabelDecoration`, `MarkerType`,
+  `TrailStyle`, `TrailFrames`, `SpeedUnits`) to unified segmented controls, kept >5 options
+  (`LabelMode`, `LabelPosition`) as owner-draw dark dropdowns, rendered toggles as pill switches,
+  added explicit unit labels (`px`, `%`, `x`, `s`, `deg`), exposed `ArrowAngle` and `ArrowFilled`
+  on the Lines tab, added `Pixel 5x7` font revert, `Compare` Original/Draft toggle, `Dark`/`Mid`/`Checker`
+  preview backdrops, `Undo`/`Redo` stack (`HistoryStack`), `Reset Page`, and tab change dots.
+- **Double-click slider reset & inline edit polish (`src/win_theme.rs`, `src/win_style.rs`):**
+  subclassed `msctls_trackbar32` (`WM_LBUTTONDBLCLK` + double-click radius/time fallback without
+  mutating global class styles in AE) with `NM_CUSTOMDRAW` dark track/default-notch/thumb painting,
+  stale `WM_LBUTTONUP`/preview-timer race suppression, `TTM_POP`, discoverable tooltips, and a
+  `24x24` keyboard/pointer Reset button (`R`) per row; preserved double-click text selection in
+  paired numeric edits and made `Enter` commit & preview inline without closing the dialog
+  (`Ctrl+Enter` applies & closes, `Ctrl+A` selects all).
+- **Themed Color Picker & JSON Snapshot workflows (`src/win_color.rs`, `src/win_snapshot.rs`,
+  `src/win_presets.rs`, `src/dialog_template.rs`, `src/win_text.rs`, `README.md`):**
+  added pure `R=G=B` Color Picker (2D SV spectrum, Hue bar, Before/After revert, inline Hex/RGB,
+  quick swatches, OS `System…` fallback) + inline Hex inputs on Style Studio color rows; added
+  **Copy JSON**, **Paste JSON**, and **JSON / Defaults…** fallback modal (`.json` import/export,
+  **Save Preset**, **Set/Load My Default**); added live **Filter**, owner-draw `[Factory]`/`[Look]`/`[Default]`/`[Saved]`
+  badges, `Set Default`, and `JSON…` to Manage Presets; added variable insert chips, live sample
+  expansion, and inline dark validation banner (removing OS `MessageBoxW`) to `Edit Template`/`Edit Text`;
+  streamlined `README.md` (419 -> ~95 lines).
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64):
+  145 Rust tests (including real Win32 `msctls_trackbar32` double-click reset & `EDIT` `Enter`/`dblclick`
+  HWND message test, offscreen GDI rendering, `R==G==B` palette invariant, and 8-thread `preset_library`
+  concurrency), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`,
+  `cargo clippy --locked --all-targets -- -D warnings` (host + GNU), `release_version.py --check`,
+  `check_parameter_compat.py`, 3 Python handoff tests, 20 generated-JSX Node contracts, 7 Acorn ES3
+  self-tests + 5 final JSX gates, release DLL link, PE/PiPL (`--version 4.6.2`), and Windows
+  `LoadLibraryW`/`FreeLibrary` passed.
+- Pending remote Windows CI (`windows-2025` MSVC + Inno Setup 6) validation after push.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR and reference comparison remain OPEN.
+
 ## v4.6.1 audit, bugfixes & optimizations — 2026-11-29 (Antigravity)
 
 Autonomous native Windows audit and stabilization pass on top of integrated v4.6

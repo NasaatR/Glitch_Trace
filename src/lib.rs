@@ -37,7 +37,11 @@ pub mod win_export;
 
 pub mod style_editor;
 #[cfg(target_os = "windows")]
+pub mod win_color;
+#[cfg(target_os = "windows")]
 pub mod win_font;
+#[cfg(target_os = "windows")]
+pub mod win_snapshot;
 #[cfg(target_os = "windows")]
 pub mod win_style;
 

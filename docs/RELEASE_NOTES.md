@@ -1,4 +1,14 @@
-# GlitchTrace v4.6.1
+# GlitchTrace v4.6.2
+
+- **Strict R=G=B Dark Monochrome Win32 UI:** Eliminated all blue/slate tints from Win32 neutral surfaces, borders, text, and preview backdrops across Style Studio, Manage Presets, Edit Text/Template, Progress, Color Picker, and Snapshot dialogs; enabled `DarkMode_CFD`/`DarkMode_Explorer` control themes and owner-draw dark dropdowns/listboxes/progress bars.
+- **Control Semantics & Ergonomics:** Replaced 2–5 option dropdowns in Style Studio with horizontal segmented controls (`Alignment`, `Glyph style`, `Accent`, `Shape`, `Trail style`, `Motion window`, `Speed units`), kept dropdowns for >5 option lists (`Label content`, `Position`), converted toggles to dark pill switches, added unit badges, and exposed `Arrow angle` and `Filled arrows` on the Lines tab.
+- **Double-Click Slider Reset & Inline Edit UX:** Added `WM_LBUTTONDBLCLK` and double-click-radius reset on every Style Studio slider (with tooltip hint, default-position notch, accessible per-row `R` reset button, stale `WM_LBUTTONUP`/timer race suppression, and preserved double-click number selection inside paired edit inputs). Fixed `Enter` inside inline numeric/hex edits so it commits & previews without closing the dialog (`Ctrl+Enter` applies & closes; `Ctrl+A` selects all).
+- **Themed Color Picker & Snapshot JSON Workflows:** Replaced OS white `ChooseColorW` as primary picker with a dark `R=G=B` Color Picker (2D SV spectrum, hue bar, Before/After revert, inline Hex/RGB inputs, quick swatches, plus optional OS `System…` fallback). Added **Copy JSON**, **Paste JSON**, **JSON / Defaults…** modal (selectable fallback, `.json` import/export, **Save Preset**, **Set/Load My Default**), **Undo/Redo**, **Compare** original toggle, **Dark/Mid/Checker** preview backdrops, and **Pixel 5×7** font reset in Style Studio; added Search filter, `Set Default`, and `JSON…` to Manage Presets; added variable insert chips, live sample preview, and inline validation banner to `Edit Template` / `Edit Text`.
+- **Compatibility:** Preserved all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId`. Previously issued v4.6 GNU binaries remain immutable.
+
+Close AE and run `GlitchTrace_v4.6.2_Setup.exe` over the previous version. Actual Windows/AE execution and the reported post-create crash retest remain open; GPU/MFR/reference acceptance remain staged. Made by Nasaat.
+
+## Previous v4.6.1
 
 - **Export & readout fixes:** CSV numeric formatting now preserves full 6-decimal
   precision for fractional frame rates (23.976 / 29.97 fps) instead of truncating

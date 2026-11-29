@@ -1,13 +1,17 @@
 //! Native modal Style Studio. Host mutations happen only after Apply returns.
 use crate::{
+    clipboard,
     controls::{self, Value},
     core::{self, Box2},
     label_cache::LabelCache,
     presets::{LabelContent, Preset},
-    style_editor::{self as model, Field, Kind},
+    style_editor::{self as model, ChoiceStyle, Field, HistoryStack, Kind},
     win_theme::{
-        self, BG, ButtonKind, EDIT, ERROR_BG, ERROR_BORDER, ERROR_TEXT, PANEL, PANEL_BORDER,
-        TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIEWPORT_BORDER, color, wide,
+        self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, ERROR_BG, ERROR_BORDER,
+        ERROR_TEXT, EXTENDED_FILL, PANEL, PANEL_BORDER, SS_ENDELLIPSIS, SUCCESS_BG, SUCCESS_BORDER,
+        SUCCESS_TEXT, TBM_GETPOS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_BORDER,
+        TRACK_CHANNEL, TRACK_THUMB, TRACK_THUMB_DISABLED, TRACK_THUMB_HOVER, VIEWPORT_BORDER,
+        color, wide,
     },
 };
 use std::{
@@ -19,29 +23,84 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::Dialogs::*,
-        Controls::*,
-        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
+        Controls::{
+            CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_HOT, CDIS_SELECTED, CDRF_NOTIFYITEMDRAW,
+            CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
+            InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
+            ODT_COMBOBOX, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS, TBM_SETPOS, TBM_SETRANGEMAX,
+            TBM_SETRANGEMIN, TBS_NOTICKS,
+        },
+        Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled},
         WindowsAndMessaging::*,
     },
 };
+
+const VW: f32 = 1080.0;
+const VH: f32 = 626.0;
+
+const WM_APP_TRACK_RESET: u32 = WM_APP + 201;
+const WM_APP_EDIT_ENTER: u32 = WM_APP + 202;
+
+const ID_APPLY: i32 = 1;
+const ID_CANCEL: i32 = 2;
+const ID_CHOOSE_FONT: i32 = 10;
+const ID_EDIT_TEXT: i32 = 11;
+const ID_EDIT_TEMPLATE: i32 = 12;
+const ID_RESET_LOOK: i32 = 13;
+const ID_PIXEL_FONT: i32 = 14;
+const ID_COPY_JSON: i32 = 15;
+const ID_PASTE_JSON: i32 = 16;
+const ID_SNAPSHOT_DLG: i32 = 17;
+const ID_UNDO: i32 = 18;
+const ID_REDO: i32 = 19;
+const ID_RESET_PAGE: i32 = 20;
+const ID_COMPARE: i32 = 21;
+const ID_BG_BASE: i32 = 50;
+const ID_TAB_BASE: i32 = 100;
+
+const PREVIEW_TIMER_ID: usize = 22;
+const TB_ENDTRACK: u32 = 8;
+const TB_THUMBTRACK: u32 = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusKind {
+    Info,
+    Success,
+    Error,
+}
+
 struct Binding {
     field: Field,
     label_id: i32,
     id: i32,
     edit: i32,
+    unit_id: i32,
+    reset_id: i32,
+    seg_count: usize,
 }
+
+fn seg_id(row: usize, idx: usize) -> i32 {
+    700 + row as i32 * 8 + idx as i32
+}
+
 struct State {
+    initial: Preset,
     draft: Preset,
     result: Option<Preset>,
+    history: HistoryStack,
+    drag_undo: Option<(i32, Preset)>,
     page: usize,
+    backdrop: usize,
+    compare_original: bool,
     children: Vec<HWND>,
     bindings: Vec<Binding>,
+    tooltip: HWND,
     cache: LabelCache,
     preview_bg: Vec<[f32; 4]>,
+    preview_bg_mode: usize,
     pixels: Vec<u8>,
     status: String,
-    status_is_error: bool,
+    status_kind: StatusKind,
     sync: bool,
     brush: HBRUSH,
     panel: HBRUSH,
@@ -49,22 +108,53 @@ struct State {
     title_font: HFONT,
     caption_font: HFONT,
 }
-fn make_preview_bg() -> Vec<[f32; 4]> {
-    let mut bg = vec![[0.035, 0.045, 0.055, 1.]; 640 * 400];
-    for y in 0..400 {
-        if y % 40 == 0 {
-            bg[y * 640..(y + 1) * 640].fill([0.055, 0.065, 0.075, 1.]);
-        } else {
-            for x in (0..640).step_by(40) {
-                bg[y * 640 + x] = [0.055, 0.065, 0.075, 1.];
+
+fn make_preview_bg(mode: usize) -> Vec<[f32; 4]> {
+    let mut bg = vec![[0.04, 0.04, 0.04, 1.0]; 640 * 400];
+    match mode {
+        1 => {
+            bg.fill([0.18, 0.18, 0.18, 1.0]);
+            for y in 0..400 {
+                if y % 40 == 0 {
+                    bg[y * 640..(y + 1) * 640].fill([0.24, 0.24, 0.24, 1.0]);
+                } else {
+                    for x in (0..640).step_by(40) {
+                        bg[y * 640 + x] = [0.24, 0.24, 0.24, 1.0];
+                    }
+                }
+            }
+        }
+        2 => {
+            for y in 0..400 {
+                let ty = (y / 16) & 1;
+                for x in 0..640 {
+                    let tx = (x / 16) & 1;
+                    let v = if (tx ^ ty) == 0 { 0.15 } else { 0.23 };
+                    bg[y * 640 + x] = [v, v, v, 1.0];
+                }
+            }
+        }
+        _ => {
+            for y in 0..400 {
+                if y % 40 == 0 {
+                    bg[y * 640..(y + 1) * 640].fill([0.075, 0.075, 0.075, 1.0]);
+                } else {
+                    for x in (0..640).step_by(40) {
+                        bg[y * 640 + x] = [0.075, 0.075, 0.075, 1.0];
+                    }
+                }
             }
         }
     }
     bg
 }
+
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            if !self.tooltip.is_null() {
+                DestroyWindow(self.tooltip);
+            }
             DeleteObject(self.brush);
             DeleteObject(self.panel);
             DeleteObject(self.edit);
@@ -77,13 +167,15 @@ impl Drop for State {
         }
     }
 }
+
 unsafe fn scale(w: HWND) -> (f32, f32) {
     unsafe {
         let mut r = RECT::default();
         GetClientRect(w, &mut r);
-        (r.right as f32 / 1000., r.bottom as f32 / 620.)
+        (r.right as f32 / VW, r.bottom as f32 / VH)
     }
 }
+
 fn scale_rect(sx: f32, sy: f32, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
     RECT {
         left: (x as f32 * sx) as i32,
@@ -92,12 +184,14 @@ fn scale_rect(sx: f32, sy: f32, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
         bottom: ((y + hh) as f32 * sy) as i32,
     }
 }
+
 unsafe fn rect(w: HWND, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
     unsafe {
         let (a, b) = scale(w);
         scale_rect(a, b, x, y, ww, hh)
     }
 }
+
 unsafe fn child(w: HWND, class: &str, title: &str, id: i32, r: [i32; 4], style: u32) -> HWND {
     unsafe {
         let r = rect(w, r[0], r[1], r[2], r[3]);
@@ -119,11 +213,13 @@ unsafe fn child(w: HWND, class: &str, title: &str, id: i32, r: [i32; 4], style: 
         h
     }
 }
+
 unsafe fn text(w: HWND, id: i32, s: &str) {
     unsafe {
         SetDlgItemTextW(w, id, wide(s).as_ptr());
     }
 }
+
 unsafe fn value_text(w: HWND, id: i32) -> String {
     unsafe {
         let mut v = [0u16; 128];
@@ -131,10 +227,17 @@ unsafe fn value_text(w: HWND, id: i32) -> String {
         String::from_utf16_lossy(&v[..n as usize])
     }
 }
+
 fn number(v: f64) -> String {
     let s = format!("{v:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    let out = s.trim_end_matches('0').trim_end_matches('.');
+    if out == "-0" {
+        "0".to_owned()
+    } else {
+        out.to_owned()
+    }
 }
+
 unsafe fn sync_enabled(w: HWND, s: &State) {
     unsafe {
         for b in &s.bindings {
@@ -145,35 +248,89 @@ unsafe fn sync_enabled(w: HWND, s: &State) {
                     EnableWindow(h, on);
                 }
             }
-            if matches!(b.field.kind, Kind::Number(..)) {
-                let h = GetDlgItem(w, b.edit);
+            if matches!(b.field.kind, Kind::Number(..) | Kind::Color) {
+                for id in [b.edit, b.unit_id] {
+                    let h = GetDlgItem(w, id);
+                    if !h.is_null() && IsWindowEnabled(h) != on {
+                        EnableWindow(h, on);
+                    }
+                }
+            }
+            for k in 0..b.seg_count {
+                let row = (b.id - 300) as usize;
+                let h = GetDlgItem(w, seg_id(row, k));
                 if !h.is_null() && IsWindowEnabled(h) != on {
                     EnableWindow(h, on);
                 }
             }
+            let modified = b.field.is_modified(&s.draft);
+            let reset_on = i32::from(on != 0 && modified);
+            let rh = GetDlgItem(w, b.reset_id);
+            if !rh.is_null() && IsWindowEnabled(rh) != reset_on {
+                EnableWindow(rh, reset_on);
+                InvalidateRect(rh, std::ptr::null(), 0);
+            }
+        }
+        let undo_h = GetDlgItem(w, ID_UNDO);
+        if !undo_h.is_null() {
+            EnableWindow(undo_h, i32::from(s.history.can_undo()));
+        }
+        let redo_h = GetDlgItem(w, ID_REDO);
+        if !redo_h.is_null() {
+            EnableWindow(redo_h, i32::from(s.history.can_redo()));
+        }
+        let page_mod = model::page_diff_count(&s.draft, &Preset::default(), s.page) > 0;
+        let rp_h = GetDlgItem(w, ID_RESET_PAGE);
+        if !rp_h.is_null() {
+            EnableWindow(rp_h, i32::from(page_mod));
+        }
+        let pix_on = i32::from(
+            s.draft.settings.typography.system_font
+                || !s.draft.settings.typography.font_family.is_empty()
+                || s.draft.settings.typography.bold,
+        );
+        let pix_h = GetDlgItem(w, ID_PIXEL_FONT);
+        if !pix_h.is_null() {
+            EnableWindow(pix_h, pix_on);
+        }
+        for i in 0..model::PAGES.len() {
+            let tab = GetDlgItem(w, ID_TAB_BASE + i as i32);
+            if !tab.is_null() {
+                InvalidateRect(tab, std::ptr::null(), 0);
+            }
         }
     }
 }
+
 unsafe fn build(w: HWND, s: &mut State) {
     unsafe {
         s.sync = true;
+        if !s.tooltip.is_null() {
+            DestroyWindow(s.tooltip);
+        }
+        s.tooltip = win_theme::create_tooltip(w);
         for h in s.children.drain(..) {
             DestroyWindow(h);
         }
         s.bindings.clear();
         for (i, field) in model::fields(s.page).into_iter().enumerate() {
-            let y = 116 + i as i32 * 33;
+            let y = 126 + i as i32 * 33;
             let label_id = 1000 + i as i32;
             let id = 300 + i as i32;
             let edit = 400 + i as i32;
+            let unit_id = 500 + i as i32;
+            let reset_id = 600 + i as i32;
+            let mut seg_count = 0;
+
             s.children.push(child(
                 w,
                 "STATIC",
                 field.label,
                 label_id,
-                [582, y + 4, 148, 22],
-                0,
+                [576, y + 4, 136, 20],
+                SS_ENDELLIPSIS,
             ));
+
             let v = model::get(&s.draft, field.id);
             match field.kind {
                 Kind::Toggle => {
@@ -182,115 +339,395 @@ unsafe fn build(w: HWND, s: &mut State) {
                         "BUTTON",
                         "",
                         id,
-                        [738, y + 2, 218, 24],
-                        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                        [718, y + 1, 96, 24],
+                        WS_TABSTOP | BS_OWNERDRAW as u32,
                     );
-                    SendMessageW(
+                    win_theme::attach_interactive_button(h);
+                    win_theme::add_tooltip(
+                        s.tooltip,
                         h,
-                        BM_SETCHECK,
-                        usize::from(matches!(v, Value::Toggle(true))),
-                        0,
+                        &format!(
+                            "Toggle {} (Default: {})",
+                            field.label,
+                            field.format_default()
+                        ),
                     );
                     s.children.push(h);
                 }
-                Kind::Choice(choices) => {
-                    let h = child(
-                        w,
-                        "COMBOBOX",
-                        "",
-                        id,
-                        [736, y, 222, 220],
-                        WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
-                    );
-                    for c in choices {
-                        SendMessageW(h, CB_ADDSTRING, 0, wide(c).as_ptr() as isize);
+                Kind::Choice(choices) => match field.choice_style() {
+                    Some(ChoiceStyle::Segmented) => {
+                        seg_count = choices.len();
+                        let total_w = 294;
+                        let gap = 3;
+                        let count = choices.len() as i32;
+                        let seg_w = (total_w - gap * (count - 1)) / count;
+                        for (k, choice) in choices.iter().enumerate() {
+                            let sx = 718 + k as i32 * (seg_w + gap);
+                            let w_last = if k + 1 == choices.len() {
+                                718 + total_w - sx
+                            } else {
+                                seg_w
+                            };
+                            let h = child(
+                                w,
+                                "BUTTON",
+                                choice,
+                                seg_id(i, k),
+                                [sx, y + 1, w_last, 24],
+                                WS_TABSTOP | BS_OWNERDRAW as u32,
+                            );
+                            win_theme::attach_interactive_button(h);
+                            win_theme::add_tooltip(
+                                s.tooltip,
+                                h,
+                                &format!(
+                                    "{}: {} (Default: {})",
+                                    field.label,
+                                    choice,
+                                    field.format_default()
+                                ),
+                            );
+                            s.children.push(h);
+                        }
                     }
-                    if let Value::Popup(v) = v {
-                        SendMessageW(h, CB_SETCURSEL, (v - 1) as usize, 0);
+                    _ => {
+                        let h = child(
+                            w,
+                            "COMBOBOX",
+                            "",
+                            id,
+                            [718, y, 294, 240],
+                            WS_TABSTOP
+                                | WS_VSCROLL
+                                | CBS_DROPDOWNLIST as u32
+                                | CBS_OWNERDRAWFIXED as u32
+                                | CBS_HASSTRINGS as u32,
+                        );
+                        win_theme::apply_control_theme(h, "DarkMode_CFD");
+                        for c in choices {
+                            SendMessageW(h, CB_ADDSTRING, 0, wide(c).as_ptr() as isize);
+                        }
+                        if let Value::Popup(v) = v {
+                            SendMessageW(h, CB_SETCURSEL, (v - 1) as usize, 0);
+                        }
+                        win_theme::add_tooltip(
+                            s.tooltip,
+                            h,
+                            &format!(
+                                "Select {} (Default: {})",
+                                field.label,
+                                field.format_default()
+                            ),
+                        );
+                        s.children.push(h);
                     }
-                    s.children.push(h);
-                }
+                },
                 Kind::Number(lo, hi, step) => {
                     let h = child(
                         w,
                         "msctls_trackbar32",
                         "",
                         id,
-                        [736, y, 142, 25],
+                        [718, y, 198, 25],
                         WS_TABSTOP | TBS_NOTICKS,
                     );
+                    win_theme::apply_control_theme(h, "DarkMode_Explorer");
                     SendMessageW(h, TBM_SETRANGEMIN, 0, 0);
                     SendMessageW(h, TBM_SETRANGEMAX, 0, ((hi - lo) / step).round() as isize);
-                    if let Value::Number(v) = v {
+                    if let Value::Number(val) = v {
                         SendMessageW(
                             h,
                             TBM_SETPOS,
                             1,
-                            ((v.clamp(lo, hi) - lo) / step).round() as isize,
+                            ((val.clamp(lo, hi) - lo) / step).round() as isize,
                         );
                     }
+                    win_theme::attach_trackbar_double_click(h, w, id, WM_APP_TRACK_RESET);
+                    win_theme::add_tooltip(
+                        s.tooltip,
+                        h,
+                        &format!(
+                            "Double-click slider to reset {} to {}",
+                            field.label,
+                            field.format_default()
+                        ),
+                    );
                     s.children.push(h);
-                    s.children.push(child(
+
+                    let eh = child(
                         w,
                         "EDIT",
                         "",
                         edit,
-                        [886, y + 1, 72, 23],
+                        [922, y + 1, 62, 23],
                         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                    ));
-                    if let Value::Number(v) = v {
-                        text(w, edit, &number(v));
+                    );
+                    win_theme::attach_edit_enhancements(eh, w, edit, WM_APP_EDIT_ENTER);
+                    if let Value::Number(val) = v {
+                        text(w, edit, &number(val));
+                    }
+                    win_theme::add_tooltip(
+                        s.tooltip,
+                        eh,
+                        "Exact value (Enter previews; extended values beyond slider rail allowed)",
+                    );
+                    s.children.push(eh);
+
+                    if !field.unit().is_empty() {
+                        let uh = child(w, "STATIC", field.unit(), unit_id, [988, y + 4, 24, 18], 0);
+                        s.children.push(uh);
                     }
                 }
                 Kind::Color => {
-                    let label = if let Value::Color(c) = v {
-                        format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
-                    } else {
-                        String::new()
-                    };
                     let h = child(
                         w,
                         "BUTTON",
-                        &label,
+                        "",
                         id,
-                        [736, y, 222, 25],
+                        [718, y + 1, 46, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
                     );
                     win_theme::attach_interactive_button(h);
+                    win_theme::add_tooltip(
+                        s.tooltip,
+                        h,
+                        &format!(
+                            "Click swatch to open themed Color Picker (Default: {})",
+                            field.format_default()
+                        ),
+                    );
                     s.children.push(h);
+
+                    let hex = if let Value::Color(c) = v {
+                        model::format_hex(c)
+                    } else {
+                        String::new()
+                    };
+                    let eh = child(
+                        w,
+                        "EDIT",
+                        &hex,
+                        edit,
+                        [770, y + 1, 90, 23],
+                        WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+                    );
+                    win_theme::attach_edit_enhancements(eh, w, edit, WM_APP_EDIT_ENTER);
+                    win_theme::add_tooltip(
+                        s.tooltip,
+                        eh,
+                        "Hex (#RRGGBB) or R,G,B — press Enter to preview",
+                    );
+                    s.children.push(eh);
+
+                    let ph = child(
+                        w,
+                        "BUTTON",
+                        "Pick…",
+                        unit_id,
+                        [866, y + 1, 68, 24],
+                        WS_TABSTOP | BS_OWNERDRAW as u32,
+                    );
+                    win_theme::attach_interactive_button(ph);
+                    win_theme::add_tooltip(s.tooltip, ph, "Open dark Color Picker");
+                    s.children.push(ph);
                 }
             }
+
+            let rh = child(
+                w,
+                "BUTTON",
+                "R",
+                reset_id,
+                [1020, y + 1, 24, 24],
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            );
+            win_theme::attach_interactive_button(rh);
+            win_theme::add_tooltip(
+                s.tooltip,
+                rh,
+                &format!("Reset {} to {}", field.label, field.format_default()),
+            );
+            s.children.push(rh);
+
             s.bindings.push(Binding {
                 field,
                 label_id,
                 id,
                 edit,
+                unit_id,
+                reset_id,
+                seg_count,
             });
         }
+        register_static_tooltips(w, s.tooltip);
         sync_enabled(w, s);
         s.sync = false;
         InvalidateRect(w, std::ptr::null(), 0);
     }
 }
-unsafe fn commit_edits(w: HWND, s: &mut State) -> Result<(), String> {
+
+unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
+    unsafe {
+        for (id, msg) in [
+            (ID_PIXEL_FONT, "Revert to built-in 5x7 pixel font"),
+            (ID_COPY_JSON, "Copy schema-1 JSON snapshot to clipboard"),
+            (
+                ID_PASTE_JSON,
+                "Paste & preview JSON snapshot from clipboard",
+            ),
+            (
+                ID_SNAPSHOT_DLG,
+                "Open JSON snapshot editor, import/export & My Default promoter",
+            ),
+            (ID_UNDO, "Undo last edit in Style Studio"),
+            (ID_REDO, "Redo undone edit in Style Studio"),
+            (
+                ID_RESET_PAGE,
+                "Reset all controls on this tab to GlitchTrace Default",
+            ),
+            (
+                ID_RESET_LOOK,
+                "Reset all 6 appearance tabs to GlitchTrace Default",
+            ),
+            (
+                ID_COMPARE,
+                "Toggle preview between original settings and current draft",
+            ),
+        ] {
+            let h = GetDlgItem(w, id);
+            if !h.is_null() {
+                win_theme::add_tooltip(tip, h, msg);
+            }
+        }
+    }
+}
+
+unsafe fn sync_binding_controls(w: HWND, s: &mut State, b_idx: usize) {
+    unsafe {
+        let b = &s.bindings[b_idx];
+        let v = model::get(&s.draft, b.field.id);
+        s.sync = true;
+        match (b.field.kind, v) {
+            (Kind::Number(lo, hi, step), Value::Number(val)) => {
+                let h = GetDlgItem(w, b.id);
+                if !h.is_null() {
+                    SendMessageW(
+                        h,
+                        TBM_SETPOS,
+                        1,
+                        ((val.clamp(lo, hi) - lo) / step).round() as isize,
+                    );
+                    InvalidateRect(h, std::ptr::null(), 0);
+                }
+                text(w, b.edit, &number(val));
+            }
+            (Kind::Toggle, Value::Toggle(_)) => {
+                let h = GetDlgItem(w, b.id);
+                if !h.is_null() {
+                    InvalidateRect(h, std::ptr::null(), 0);
+                }
+            }
+            (Kind::Choice(_), Value::Popup(idx)) => {
+                if b.seg_count > 0 {
+                    let row = (b.id - 300) as usize;
+                    for k in 0..b.seg_count {
+                        let sh = GetDlgItem(w, seg_id(row, k));
+                        if !sh.is_null() {
+                            InvalidateRect(sh, std::ptr::null(), 0);
+                        }
+                    }
+                } else {
+                    SendDlgItemMessageW(w, b.id, CB_SETCURSEL, (idx - 1) as usize, 0);
+                }
+            }
+            (Kind::Color, Value::Color(c)) => {
+                text(w, b.edit, &model::format_hex(c));
+                let h = GetDlgItem(w, b.id);
+                if !h.is_null() {
+                    InvalidateRect(h, std::ptr::null(), 0);
+                }
+            }
+            _ => {}
+        }
+        s.sync = false;
+    }
+}
+
+unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<bool, String> {
+    unsafe {
+        let Some(b_idx) = s.bindings.iter().position(|b| b.edit == edit_id) else {
+            return Ok(false);
+        };
+        let field = s.bindings[b_idx].field;
+        let raw = value_text(w, edit_id);
+        let parsed = match field.kind {
+            Kind::Number(..) => {
+                let v = raw
+                    .trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .map_err(|_| format!("{}: enter a valid number", field.label))?;
+                Value::Number(v)
+            }
+            Kind::Color => {
+                let c = model::parse_hex_or_rgb(&raw)
+                    .ok_or_else(|| format!("{}: enter #RRGGBB or R,G,B", field.label))?;
+                Value::Color(c)
+            }
+            _ => return Ok(false),
+        };
+        let prev = s.draft.clone();
+        if let Err(e) = model::set(&mut s.draft, field.id, parsed) {
+            sync_binding_controls(w, s, b_idx);
+            return Err(format!("{}: {e}", field.label));
+        }
+        s.history.record(prev, &s.draft);
+        s.compare_original = false;
+        sync_binding_controls(w, s, b_idx);
+        sync_enabled(w, s);
+        Ok(true)
+    }
+}
+
+unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
     unsafe {
         let mut candidate = s.draft.clone();
         for b in &s.bindings {
-            if matches!(b.field.kind, Kind::Number(..)) {
-                let value = value_text(w, b.edit)
-                    .replace(',', ".")
-                    .parse::<f64>()
-                    .map_err(|_| format!("{}: enter a valid number", b.field.label))?;
-                model::set(&mut candidate, b.field.id, Value::Number(value))
-                    .map_err(|e| format!("{}: {e}", b.field.label))?;
+            match b.field.kind {
+                Kind::Number(..) => {
+                    let value = value_text(w, b.edit)
+                        .trim()
+                        .replace(',', ".")
+                        .parse::<f64>()
+                        .map_err(|_| format!("{}: enter a valid number", b.field.label))?;
+                    model::set(&mut candidate, b.field.id, Value::Number(value))
+                        .map_err(|e| format!("{}: {e}", b.field.label))?;
+                }
+                Kind::Color => {
+                    let c = model::parse_hex_or_rgb(&value_text(w, b.edit))
+                        .ok_or_else(|| format!("{}: enter #RRGGBB or R,G,B", b.field.label))?;
+                    model::set(&mut candidate, b.field.id, Value::Color(c))
+                        .map_err(|e| format!("{}: {e}", b.field.label))?;
+                }
+                _ => {}
             }
         }
         s.draft = candidate;
         Ok(())
     }
 }
+
 fn preview(s: &mut State) -> Result<(), String> {
-    let mut settings = s.draft.settings.clone();
+    if s.preview_bg_mode != s.backdrop {
+        s.preview_bg = make_preview_bg(s.backdrop);
+        s.preview_bg_mode = s.backdrop;
+    }
+    let src = if s.compare_original {
+        &s.initial
+    } else {
+        &s.draft
+    };
+    let mut settings = src.settings.clone();
     settings.show_mask = false;
     settings.alpha_layer = false;
     settings.scale = [1.; 2];
@@ -298,9 +735,9 @@ fn preview(s: &mut State) -> Result<(), String> {
     settings.time = 1.;
     settings.frame = 25.;
     settings.interval = 0.04;
-    settings.label_mode = s.draft.label_content.index();
-    settings.custom_text = s.draft.custom_text.clone();
-    settings.template = Some(crate::analysis::compile_template(&s.draft.text_template)?);
+    settings.label_mode = src.label_content.index();
+    settings.custom_text = src.custom_text.clone();
+    settings.template = Some(crate::analysis::compile_template(&src.text_template)?);
     settings.custom_label = None;
     settings.dynamic_labels.clear();
     let b = |x, y| Box2 {
@@ -356,16 +793,126 @@ fn preview(s: &mut State) -> Result<(), String> {
     }
     Ok(())
 }
+
 unsafe fn schedule(w: HWND) {
     unsafe {
-        SetTimer(w, 22, 60, None);
+        KillTimer(w, PREVIEW_TIMER_ID);
+        SetTimer(w, PREVIEW_TIMER_ID, 50, None);
     }
 }
+
+unsafe fn draw_trackbar_custom(w: HWND, s: &State, nm: &mut NMCUSTOMDRAW) -> isize {
+    unsafe {
+        match nm.dwDrawStage {
+            CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW as isize,
+            CDDS_ITEMPREPAINT => match nm.dwItemSpec as u32 {
+                TBCD_TICS => CDRF_SKIPDEFAULT as isize,
+                TBCD_CHANNEL => {
+                    let ctrl = nm.hdr.hwndFrom;
+                    let enabled = IsWindowEnabled(ctrl) != 0;
+                    let cy = (nm.rc.top + nm.rc.bottom) / 2;
+                    let bar = RECT {
+                        left: nm.rc.left,
+                        top: cy - 3,
+                        right: nm.rc.right,
+                        bottom: cy + 3,
+                    };
+                    win_theme::rounded_rect(
+                        nm.hdc,
+                        bar,
+                        4,
+                        TRACK_CHANNEL,
+                        Some(if enabled { TRACK_BORDER } else { PANEL_BORDER }),
+                    );
+                    if let Some(b) = s.bindings.iter().find(|b| b.id == nm.hdr.idFrom as i32)
+                        && let (Kind::Number(lo, hi, _), Value::Number(val)) =
+                            (b.field.kind, model::get(&s.draft, b.field.id))
+                    {
+                        let span = (hi - lo).max(1e-6);
+                        let norm = ((val - lo) / span).clamp(0.0, 1.0);
+                        let extended = val < lo - 1e-4 || val > hi + 1e-4;
+                        let bw = (bar.right - bar.left).max(1);
+                        let fill_right = bar.left + (bw as f64 * norm).round() as i32;
+                        if fill_right > bar.left + 2 {
+                            let fill = RECT {
+                                left: bar.left + 1,
+                                top: bar.top + 1,
+                                right: fill_right.min(bar.right - 1),
+                                bottom: bar.bottom - 1,
+                            };
+                            let fill_col = if !enabled {
+                                BUTTON_DISABLED
+                            } else if extended {
+                                EXTENDED_FILL
+                            } else {
+                                ACCENT
+                            };
+                            win_theme::rounded_rect(nm.hdc, fill, 2, fill_col, None);
+                        }
+                        if let Value::Number(def_val) = b.field.default_value() {
+                            let def_norm = ((def_val - lo) / span).clamp(0.0, 1.0);
+                            let dx = bar.left + (bw as f64 * def_norm).round() as i32;
+                            let tick = RECT {
+                                left: dx - 1,
+                                top: bar.top - 2,
+                                right: dx + 1,
+                                bottom: bar.bottom + 2,
+                            };
+                            win_theme::fill_rect(
+                                nm.hdc,
+                                tick,
+                                if enabled { TEXT_MUTED } else { PANEL_BORDER },
+                            );
+                        }
+                    }
+                    CDRF_SKIPDEFAULT as isize
+                }
+                TBCD_THUMB => {
+                    let ctrl = nm.hdr.hwndFrom;
+                    let enabled = IsWindowEnabled(ctrl) != 0;
+                    let focused = GetFocus() == ctrl;
+                    let hot = (nm.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
+                    let mut tr = nm.rc;
+                    let cx = (tr.left + tr.right) / 2;
+                    let cy = (tr.top + tr.bottom) / 2;
+                    let hw = ((tr.right - tr.left) / 2).clamp(5, 7);
+                    let hh = ((tr.bottom - tr.top) / 2).clamp(7, 9);
+                    tr = RECT {
+                        left: cx - hw,
+                        top: cy - hh,
+                        right: cx + hw,
+                        bottom: cy + hh,
+                    };
+                    let fill = if !enabled {
+                        TRACK_THUMB_DISABLED
+                    } else if hot {
+                        TRACK_THUMB_HOVER
+                    } else {
+                        TRACK_THUMB
+                    };
+                    let border = if !enabled {
+                        PANEL_BORDER
+                    } else if focused || (nm.uItemState & CDIS_SELECTED) != 0 {
+                        ACCENT_BORDER
+                    } else {
+                        BG
+                    };
+                    win_theme::rounded_rect(nm.hdc, tr, 6, fill, Some(border));
+                    let _ = w;
+                    CDRF_SKIPDEFAULT as isize
+                }
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+}
+
 unsafe fn paint(w: HWND, s: &State, dc: HDC) {
     unsafe {
         let mut all = RECT::default();
         GetClientRect(w, &mut all);
-        let (sx, sy) = (all.right as f32 / 1000., all.bottom as f32 / 620.);
+        let (sx, sy) = (all.right as f32 / VW, all.bottom as f32 / VH);
         let sr = |x, y, ww, hh| scale_rect(sx, sy, x, y, ww, hh);
         FillRect(dc, &all, s.brush);
         let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ;
@@ -382,7 +929,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         let old_font = SelectObject(dc, title_font);
         win_theme::draw_text(
             dc,
-            sr(26, 12, 460, 28),
+            sr(24, 10, 460, 28),
             "GlitchTrace  /  Style Studio",
             TEXT_PRIMARY,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -390,30 +937,39 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         SelectObject(dc, caption_font);
         win_theme::draw_text(
             dc,
-            sr(660, 16, 314, 20),
-            "Enter Apply  ·  Esc Cancel",
+            sr(600, 14, 456, 20),
+            "Enter Edit  ·  Ctrl+Enter Apply  ·  Esc Cancel",
             TEXT_MUTED,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
-        win_theme::rounded_rect(dc, sr(566, 86, 410, 444), 12, PANEL, Some(PANEL_BORDER));
-        win_theme::rounded_rect(dc, sr(24, 86, 526, 360), 12, PANEL, Some(PANEL_BORDER));
-        let section = format!(
-            "{}  ·  {} controls",
-            model::PAGES[s.page].to_uppercase(),
-            s.bindings.len()
-        );
+
+        // Preview card and Inspector card
+        win_theme::rounded_rect(dc, sr(24, 84, 520, 372), 12, PANEL, Some(PANEL_BORDER));
+        win_theme::rounded_rect(dc, sr(560, 84, 496, 456), 12, PANEL, Some(PANEL_BORDER));
+
+        // Preview header inside Preview card
+        let preview_tag = if s.compare_original {
+            "ORIGINAL SNAPSHOT"
+        } else {
+            "SAMPLE PREVIEW"
+        };
         win_theme::draw_text(
             dc,
-            sr(582, 92, 378, 16),
-            &section,
-            TEXT_MUTED,
+            sr(36, 92, 160, 20),
+            preview_tag,
+            if s.compare_original {
+                EXTENDED_FILL
+            } else {
+                TEXT_MUTED
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        win_theme::fill_rect(dc, sr(580, 110, 382, 1), PANEL_BORDER);
-        let frame = sr(30, 94, 514, 323);
+
+        // Preview viewport (exact 1.6:1 aspect ratio: 496 x 310)
+        let frame = sr(35, 119, 498, 312);
         win_theme::rounded_rect(dc, frame, 6, BG, Some(VIEWPORT_BORDER));
         if !s.pixels.is_empty() {
-            let r = sr(31, 95, 512, 321);
+            let r = sr(36, 120, 496, 310);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -443,56 +999,95 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
                 SRCCOPY,
             );
         }
-        win_theme::draw_text(
-            dc,
-            sr(32, 424, 510, 16),
-            "SAMPLE PREVIEW  ·  live core render  ·  commits only on Apply",
-            TEXT_MUTED,
-            DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        SelectObject(dc, base_font);
+
+        let active_src = if s.compare_original {
+            &s.initial
+        } else {
+            &s.draft
+        };
         let using_system = crate::typography::system_labels(
-            &s.draft.settings.typography,
-            s.draft.label_content.index(),
+            &active_src.settings.typography,
+            active_src.label_content.index(),
         );
         let font_line = if using_system {
-            let family = if s.draft.settings.typography.font_family.is_empty() {
-                ["Segoe UI", "Consolas", "Bahnschrift", "Arial"][s.draft.settings.typography.font]
+            let family = if active_src.settings.typography.font_family.is_empty() {
+                ["Segoe UI", "Consolas", "Bahnschrift", "Arial"]
+                    [active_src.settings.typography.font]
             } else {
-                &s.draft.settings.typography.font_family
+                &active_src.settings.typography.font_family
             };
-            let weight = if s.draft.settings.typography.bold {
+            let weight = if active_src.settings.typography.bold {
                 " Bold"
             } else {
                 ""
             };
-            format!("Font: {family}{weight}  ·  size follows Font Scale")
+            format!("Font: {family}{weight}  ·  commits only on Apply")
         } else {
-            "Font: Built-in Pixel 5×7  ·  choose a font for system lettering".into()
+            "Font: Built-in Pixel 5x7  ·  commits only on Apply".into()
         };
         win_theme::draw_text(
             dc,
-            sr(28, 454, 520, 20),
+            sr(36, 434, 496, 16),
             &font_line,
-            TEXT_SECONDARY,
-            DT_SINGLELINE | DT_END_ELLIPSIS,
+            TEXT_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
-        let status_rect = sr(24, 532, 526, 46);
-        if s.status_is_error {
-            win_theme::rounded_rect(dc, status_rect, 8, ERROR_BG, Some(ERROR_BORDER));
-            let mut inner = status_rect;
-            InflateRect(&mut inner, -10, -6);
-            win_theme::draw_text(dc, inner, &s.status, ERROR_TEXT, DT_WORDBREAK);
+
+        // Inspector header
+        let mod_count = model::page_diff_count(&s.draft, &Preset::default(), s.page);
+        let section = if mod_count > 0 {
+            format!(
+                "{}  ·  {} CONTROLS  ·  {} CUSTOM",
+                model::PAGES[s.page].to_uppercase(),
+                s.bindings.len(),
+                mod_count
+            )
         } else {
-            let mut inner = status_rect;
-            inner.left += 4;
-            inner.top += 4;
-            win_theme::draw_text(dc, inner, &s.status, TEXT_MUTED, DT_WORDBREAK);
-        }
+            format!(
+                "{}  ·  {} CONTROLS",
+                model::PAGES[s.page].to_uppercase(),
+                s.bindings.len()
+            )
+        };
+        win_theme::draw_text(
+            dc,
+            sr(576, 91, 250, 18),
+            &section,
+            TEXT_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        win_theme::draw_text(
+            dc,
+            sr(826, 91, 132, 18),
+            "Dbl-click slider resets",
+            TEXT_MUTED,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        win_theme::fill_rect(dc, sr(576, 117, 464, 1), PANEL_BORDER);
+
+        // Status banner
+        SelectObject(dc, base_font);
+        let status_rect = sr(24, 544, 520, 44);
+        let (s_bg, s_border, s_fg) = match s.status_kind {
+            StatusKind::Info => (PANEL, PANEL_BORDER, TEXT_SECONDARY),
+            StatusKind::Success => (SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT),
+            StatusKind::Error => (ERROR_BG, ERROR_BORDER, ERROR_TEXT),
+        };
+        win_theme::rounded_rect(dc, status_rect, 8, s_bg, Some(s_border));
+        let mut inner = status_rect;
+        InflateRect(&mut inner, -10, -6);
+        win_theme::draw_text(
+            dc,
+            inner,
+            &s.status,
+            s_fg,
+            DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+
         SelectObject(dc, caption_font);
         win_theme::draw_text(
             dc,
-            sr(28, 590, 350, 18),
+            sr(28, 598, 350, 18),
             "Made by Nasaat",
             TEXT_MUTED,
             DT_SINGLELINE,
@@ -502,33 +1097,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         }
     }
 }
-unsafe fn choose_color(w: HWND, c: [u8; 3]) -> Result<Option<[u8; 3]>, String> {
-    unsafe {
-        let mut custom = [0u32; 16];
-        let mut d = CHOOSECOLORW {
-            lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-            hwndOwner: w,
-            rgbResult: u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16,
-            lpCustColors: custom.as_mut_ptr(),
-            Flags: CC_RGBINIT | CC_FULLOPEN,
-            ..std::mem::zeroed()
-        };
-        if ChooseColorW(&mut d) != 0 {
-            Ok(Some([
-                d.rgbResult as u8,
-                (d.rgbResult >> 8) as u8,
-                (d.rgbResult >> 16) as u8,
-            ]))
-        } else {
-            let e = CommDlgExtendedError();
-            if e == 0 {
-                Ok(None)
-            } else {
-                Err(format!("Color picker: {e}"))
-            }
-        }
-    }
-}
+
 unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     match catch_unwind(AssertUnwindSafe(|| unsafe { proc_inner(w, m, wp, lp) })) {
         Ok(value) => value,
@@ -538,14 +1107,29 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         },
     }
 }
+
+unsafe fn apply_new_draft(w: HWND, s: &mut State, next: Preset, msg: String, kind: StatusKind) {
+    unsafe {
+        let prev = s.draft.clone();
+        s.history.record(prev, &next);
+        s.draft = next;
+        s.compare_original = false;
+        s.status = msg;
+        s.status_kind = kind;
+        build(w, s);
+        schedule(w);
+    }
+}
+
 unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         if m == WM_INITDIALOG {
             SetWindowLongPtrW(w, GWLP_USERDATA, lp);
             let cell = &*(lp as *const RefCell<State>);
-            let Ok(mut s) = cell.try_borrow_mut() else {
+            let Ok(mut s_guard) = cell.try_borrow_mut() else {
                 return 0;
             };
+            let s = &mut *s_guard;
             let controls = INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
                 dwICC: ICC_BAR_CLASSES,
@@ -555,32 +1139,74 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HFONT;
             s.title_font = win_theme::derive_font(base_font, 4, FW_SEMIBOLD as i32);
             s.caption_font = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
+
             for (i, page) in model::PAGES.iter().enumerate() {
                 let h = child(
                     w,
                     "BUTTON",
                     page,
-                    100 + i as i32,
-                    [24 + i as i32 * 88, 48, 82, 28],
+                    ID_TAB_BASE + i as i32,
+                    [24 + i as i32 * 88, 46, 82, 28],
                     WS_TABSTOP | BS_OWNERDRAW as u32,
                 );
                 win_theme::attach_interactive_button(h);
             }
+
+            // Preview controls strip
+            for (i, title) in ["Dark", "Mid", "Checker"].iter().enumerate() {
+                let h = child(
+                    w,
+                    "BUTTON",
+                    title,
+                    ID_BG_BASE + i as i32,
+                    [236 + i as i32 * 64, 90, 61, 22],
+                    WS_TABSTOP | BS_OWNERDRAW as u32,
+                );
+                win_theme::attach_interactive_button(h);
+            }
+            let cmp = child(
+                w,
+                "BUTTON",
+                "Compare",
+                ID_COMPARE,
+                [442, 90, 90, 22],
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            );
+            win_theme::attach_interactive_button(cmp);
+
+            // Inspector page reset
+            let rp = child(
+                w,
+                "BUTTON",
+                "Reset Page",
+                ID_RESET_PAGE,
+                [964, 89, 80, 23],
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            );
+            win_theme::attach_interactive_button(rp);
+
+            // Left column toolbars + footer actions
             for (id, title, r) in [
-                (10, "Choose Font…", [24, 482, 168, 30]),
-                (11, "Edit Text…", [202, 482, 168, 30]),
-                (12, "Edit Template…", [380, 482, 170, 30]),
-                (13, "Reset Look", [566, 550, 122, 32]),
-                (1, "Apply", [796, 550, 86, 32]),
-                (2, "Cancel", [890, 550, 86, 32]),
+                (ID_CHOOSE_FONT, "Choose Font…", [24, 466, 146, 30]),
+                (ID_PIXEL_FONT, "Pixel 5×7", [176, 466, 96, 30]),
+                (ID_EDIT_TEXT, "Edit Text…", [278, 466, 128, 30]),
+                (ID_EDIT_TEMPLATE, "Edit Template…", [412, 466, 132, 30]),
+                (ID_COPY_JSON, "Copy JSON", [24, 504, 108, 30]),
+                (ID_PASTE_JSON, "Paste JSON", [138, 504, 108, 30]),
+                (ID_SNAPSHOT_DLG, "JSON / Defaults…", [252, 504, 132, 30]),
+                (ID_UNDO, "Undo", [390, 504, 74, 30]),
+                (ID_REDO, "Redo", [470, 504, 74, 30]),
+                (ID_RESET_LOOK, "Reset Look", [560, 552, 122, 34]),
+                (ID_APPLY, "Apply", [864, 552, 92, 34]),
+                (ID_CANCEL, "Cancel", [964, 552, 92, 34]),
             ] {
                 let h = child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
                 win_theme::attach_interactive_button(h);
             }
-            build(w, &mut s);
-            if let Err(e) = preview(&mut s) {
+            build(w, s);
+            if let Err(e) = preview(s) {
                 s.status = e;
-                s.status_is_error = true;
+                s.status_kind = StatusKind::Error;
             }
             return 1;
         }
@@ -589,26 +1215,31 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             return 0;
         }
         let cell = &*ptr;
-        // Modal pickers pump messages: release State before opening them so the
-        // parent remains paintable and timer/nested notifications cannot alias it.
+
+        // Release State before opening modal child pickers/editors so WM_PAINT remains safe.
         if m == WM_COMMAND && (wp >> 16) as u32 == BN_CLICKED {
             let id = (wp & 0xffff) as i32;
-            if (10..=12).contains(&id) {
+            if matches!(
+                id,
+                ID_CHOOSE_FONT | ID_EDIT_TEXT | ID_EDIT_TEMPLATE | ID_SNAPSHOT_DLG
+            ) {
                 let draft = match cell.try_borrow() {
                     Ok(s) => s.draft.clone(),
                     Err(_) => return 0,
                 };
-                let result: Result<Option<Preset>, String> = match id {
-                    10 => crate::win_font::choose(w, &draft.settings.typography).map(|choice| {
-                        choice.map(|(family, bold)| {
-                            let mut p = draft;
-                            p.settings.typography.font_family = family;
-                            p.settings.typography.bold = bold;
-                            p.settings.typography.system_font = true;
-                            p
+                let result: Result<Option<(Preset, String)>, String> = match id {
+                    ID_CHOOSE_FONT => {
+                        crate::win_font::choose(w, &draft.settings.typography).map(|choice| {
+                            choice.map(|(family, bold)| {
+                                let mut p = draft;
+                                p.settings.typography.font_family = family.clone();
+                                p.settings.typography.bold = bold;
+                                p.settings.typography.system_font = true;
+                                (p, format!("Font set to {family}."))
+                            })
                         })
-                    }),
-                    11 => {
+                    }
+                    ID_EDIT_TEXT => {
                         let t = &draft.settings.typography;
                         crate::win_text::edit_for(
                             &draft.custom_text,
@@ -624,11 +1255,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                 let mut p = draft;
                                 p.custom_text = text;
                                 p.label_content = LabelContent::CustomText;
-                                p
+                                (p, "Custom text updated in draft.".into())
                             })
                         })
                     }
-                    _ => crate::win_text::edit_template_owned(
+                    ID_EDIT_TEMPLATE => crate::win_text::edit_template_owned(
                         &draft.text_template,
                         draft.settings.text_scale,
                         w.cast(),
@@ -638,53 +1269,162 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             let mut p = draft;
                             p.text_template = text;
                             p.label_content = LabelContent::Template;
-                            p
+                            (p, "Template updated in draft.".into())
+                        })
+                    }),
+                    _ => draft.to_json().and_then(|json| {
+                        crate::win_snapshot::open(w, json, None).map(|choice| {
+                            choice
+                                .map(|p| (p, "Applied JSON snapshot to Style Studio draft.".into()))
                         })
                     }),
                 };
                 if let Ok(mut s) = cell.try_borrow_mut() {
                     match result {
-                        Ok(Some(p)) => {
-                            s.draft = p;
-                            build(w, &mut s);
-                            schedule(w);
+                        Ok(Some((p, msg))) => {
+                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success);
                         }
                         Ok(None) => {}
                         Err(e) => {
                             s.status = e;
-                            s.status_is_error = true;
+                            s.status_kind = StatusKind::Error;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
                     }
                 }
                 return 1;
             }
-            let field = if let Ok(s) = cell.try_borrow() {
-                s.bindings
-                    .iter()
-                    .find(|b| b.id == id && matches!(b.field.kind, Kind::Color))
-                    .map(|b| (b.field, model::get(&s.draft, b.field.id)))
-            } else {
-                None
-            };
-            if let Some((field, Value::Color(c))) = field {
-                let result = choose_color(w, c);
+
+            if id == ID_PASTE_JSON {
+                let draft = match cell.try_borrow() {
+                    Ok(s) => s.draft.clone(),
+                    Err(_) => return 0,
+                };
+                let outcome = match clipboard::read_text()
+                    .and_then(|txt| Preset::from_json(txt.as_bytes()))
+                {
+                    Ok(p) => Ok(Some((
+                        p,
+                        "Pasted schema-1 JSON snapshot from clipboard.".to_owned(),
+                    ))),
+                    Err(err) => {
+                        let fallback_json = draft.to_json().unwrap_or_default();
+                        crate::win_snapshot::open(w, fallback_json, Some((&err, true))).map(|opt| {
+                            opt.map(|p| (p, "Applied JSON snapshot from editor.".to_owned()))
+                        })
+                    }
+                };
                 if let Ok(mut s) = cell.try_borrow_mut() {
-                    match result {
-                        Ok(Some(c)) => match model::set(&mut s.draft, field.id, Value::Color(c)) {
-                            Ok(()) => {
-                                text(w, id, &format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-                                schedule(w);
-                            }
-                            Err(e) => {
-                                s.status = e;
-                                s.status_is_error = true;
-                            }
-                        },
+                    match outcome {
+                        Ok(Some((p, msg))) => {
+                            apply_new_draft(w, &mut s, p, msg, StatusKind::Success);
+                        }
                         Ok(None) => {}
                         Err(e) => {
                             s.status = e;
-                            s.status_is_error = true;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    }
+                }
+                return 1;
+            }
+
+            if id == ID_COPY_JSON {
+                let snap = if let Ok(mut s) = cell.try_borrow_mut() {
+                    commit_all_edits(w, &mut s).and_then(|()| s.draft.to_json())
+                } else {
+                    return 0;
+                };
+                match snap {
+                    Ok(json) => match clipboard::copy_report(&json) {
+                        Ok(()) => {
+                            if let Ok(mut s) = cell.try_borrow_mut() {
+                                s.status =
+                                    "Copied schema-1 JSON snapshot (draft preview) to clipboard."
+                                        .into();
+                                s.status_kind = StatusKind::Success;
+                                InvalidateRect(w, std::ptr::null(), 0);
+                            }
+                        }
+                        Err(err) => {
+                            let msg =
+                                format!("{err} — select and press Ctrl+C or Export .json below.");
+                            let res = crate::win_snapshot::open(w, json, Some((&msg, true)));
+                            if let Ok(mut s) = cell.try_borrow_mut()
+                                && let Ok(Some(p)) = res
+                            {
+                                apply_new_draft(
+                                    w,
+                                    &mut s,
+                                    p,
+                                    "Applied JSON snapshot from editor.".into(),
+                                    StatusKind::Success,
+                                );
+                            }
+                        }
+                    },
+                    Err(e) => {
+                        if let Ok(mut s) = cell.try_borrow_mut() {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    }
+                }
+                return 1;
+            }
+
+            let color_target = if let Ok(s) = cell.try_borrow() {
+                s.bindings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| {
+                        matches!(b.field.kind, Kind::Color) && (b.id == id || b.unit_id == id)
+                    })
+                    .map(|(idx, b)| (idx, b.field, b.id, model::get(&s.draft, b.field.id)))
+            } else {
+                None
+            };
+            if let Some((b_idx, field, swatch_id, Value::Color(c))) = color_target {
+                let mut anchor = RECT::default();
+                let swatch_hwnd = GetDlgItem(w, swatch_id);
+                let anchor_opt =
+                    if !swatch_hwnd.is_null() && GetWindowRect(swatch_hwnd, &mut anchor) != 0 {
+                        Some(anchor)
+                    } else {
+                        None
+                    };
+                let result = crate::win_color::pick(w, anchor_opt, c);
+                if let Ok(mut s_guard) = cell.try_borrow_mut() {
+                    let s = &mut *s_guard;
+                    match result {
+                        Ok(Some(chosen)) => {
+                            let prev = s.draft.clone();
+                            match model::set(&mut s.draft, field.id, Value::Color(chosen)) {
+                                Ok(()) => {
+                                    s.history.record(prev, &s.draft);
+                                    s.compare_original = false;
+                                    sync_binding_controls(w, s, b_idx);
+                                    sync_enabled(w, s);
+                                    s.status = format!(
+                                        "{} set to {}.",
+                                        field.label,
+                                        model::format_hex(chosen)
+                                    );
+                                    s.status_kind = StatusKind::Info;
+                                    schedule(w);
+                                }
+                                Err(e) => {
+                                    s.status = e;
+                                    s.status_kind = StatusKind::Error;
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
                         }
                     }
                     InvalidateRect(w, std::ptr::null(), 0);
@@ -692,17 +1432,19 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 return 1;
             }
         }
-        let Ok(mut s) = cell.try_borrow_mut() else {
+
+        let Ok(mut s_guard) = cell.try_borrow_mut() else {
             return 0;
         };
+        let s = &mut *s_guard;
         match m {
             WM_CLOSE => {
-                KillTimer(w, 22);
+                KillTimer(w, PREVIEW_TIMER_ID);
                 EndDialog(w, 2);
                 1
             }
             WM_DESTROY => {
-                KillTimer(w, 22);
+                KillTimer(w, PREVIEW_TIMER_ID);
                 0
             }
             WM_ERASEBKGND => 1,
@@ -719,30 +1461,104 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 SetBkColor(dc, color(EDIT));
                 s.edit as isize
             }
+            WM_MEASUREITEM => {
+                let mis = &mut *(lp as *mut MEASUREITEMSTRUCT);
+                let (_, sy) = scale(w);
+                mis.itemHeight = (21.0 * sy).round().max(18.0) as u32;
+                1
+            }
+            WM_NOTIFY => {
+                let hdr = &*(lp as *const NMHDR);
+                if hdr.code == NM_CUSTOMDRAW && s.bindings.iter().any(|b| b.id == hdr.idFrom as i32)
+                {
+                    let nm = &mut *(lp as *mut NMCUSTOMDRAW);
+                    let res = draw_trackbar_custom(w, s, nm);
+                    SetWindowLongPtrW(w, 0, res); // DWLP_MSGRESULT = 0
+                    return 1;
+                }
+                0
+            }
             WM_DRAWITEM => {
                 let d = &*(lp as *const DRAWITEMSTRUCT);
-                let mut buf = [0u16; 128];
-                let n = GetDlgItemTextW(w, d.CtlID as i32, buf.as_mut_ptr(), 128);
-                let title = String::from_utf16_lossy(&buf[..n as usize]);
-                if let Some(b) = s
-                    .bindings
-                    .iter()
-                    .find(|b| b.id == d.CtlID as i32 && matches!(b.field.kind, Kind::Color))
-                    && let Value::Color(c) = model::get(&s.draft, b.field.id)
-                {
-                    win_theme::draw_color_button(d, &title, c);
-                } else {
-                    let kind = if (100..106).contains(&d.CtlID) {
-                        ButtonKind::Tab {
-                            active: d.CtlID as usize - 100 == s.page,
-                        }
-                    } else if d.CtlID == 1 {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    };
-                    win_theme::draw_button_item(d, &title, kind);
+                if d.CtlType == ODT_COMBOBOX {
+                    win_theme::draw_combo_item(d);
+                    return 1;
                 }
+                let id = d.CtlID as i32;
+                let mut buf = [0u16; 128];
+                let n = GetDlgItemTextW(w, id, buf.as_mut_ptr(), 128);
+                let title = String::from_utf16_lossy(&buf[..n as usize]);
+                if let Some(b) = s.bindings.iter().find(|b| b.id == id) {
+                    match b.field.kind {
+                        Kind::Color => {
+                            if let Value::Color(c) = model::get(&s.draft, b.field.id) {
+                                win_theme::draw_color_swatch(d, c, PANEL);
+                            }
+                            return 1;
+                        }
+                        Kind::Toggle => {
+                            let checked =
+                                matches!(model::get(&s.draft, b.field.id), Value::Toggle(true));
+                            win_theme::draw_switch_button(d, checked, PANEL);
+                            return 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(b) = s.bindings.iter().find(|b| b.reset_id == id) {
+                    win_theme::draw_reset_button(d, b.field.is_modified(&s.draft), PANEL);
+                    return 1;
+                }
+                if id >= 700 {
+                    for b in &s.bindings {
+                        if b.seg_count > 0 {
+                            let row = (b.id - 300) as usize;
+                            let base = seg_id(row, 0);
+                            if id >= base && id < base + b.seg_count as i32 {
+                                let k = (id - base) as usize;
+                                let active = matches!(
+                                    model::get(&s.draft, b.field.id),
+                                    Value::Popup(v) if (v - 1) as usize == k
+                                );
+                                win_theme::draw_segmented_button(d, &title, active, PANEL);
+                                return 1;
+                            }
+                        }
+                    }
+                }
+                if (ID_BG_BASE..ID_BG_BASE + 3).contains(&id) {
+                    let active = (id - ID_BG_BASE) as usize == s.backdrop;
+                    win_theme::draw_segmented_button(d, &title, active, PANEL);
+                    return 1;
+                }
+                if id == ID_COMPARE {
+                    win_theme::draw_segmented_button(d, &title, s.compare_original, PANEL);
+                    return 1;
+                }
+                let surface = if id == ID_RESET_PAGE { PANEL } else { BG };
+                let kind = if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&id) {
+                    let tab_idx = (id - ID_TAB_BASE) as usize;
+                    let changed = model::page_diff_count(&s.draft, &s.initial, tab_idx) > 0;
+                    let label = if changed {
+                        format!("{} •", model::PAGES[tab_idx])
+                    } else {
+                        model::PAGES[tab_idx].to_owned()
+                    };
+                    win_theme::draw_button_item_on(
+                        d,
+                        &label,
+                        ButtonKind::Tab {
+                            active: tab_idx == s.page,
+                        },
+                        BG,
+                    );
+                    return 1;
+                } else if id == ID_APPLY {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                win_theme::draw_button_item_on(d, &title, kind, surface);
                 1
             }
             WM_PAINT => {
@@ -754,11 +1570,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let bitmap = CreateCompatibleBitmap(dc, r.right, r.bottom);
                 if !mem.is_null() && !bitmap.is_null() {
                     let old = SelectObject(mem, bitmap);
-                    paint(w, &s, mem);
+                    paint(w, s, mem);
                     BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
                     SelectObject(mem, old);
                 } else {
-                    paint(w, &s, dc);
+                    paint(w, s, dc);
                 }
                 if !bitmap.is_null() {
                     DeleteObject(bitmap);
@@ -769,16 +1585,60 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 EndPaint(w, &ps);
                 1
             }
-            WM_TIMER if wp == 22 => {
-                KillTimer(w, 22);
-                match preview(&mut s) {
-                    Ok(()) => {
-                        s.status = "Sample preview updated. Apply commits only changed controls; Cancel leaves the effect untouched.".into();
-                        s.status_is_error = false;
+            WM_TIMER if wp == PREVIEW_TIMER_ID => {
+                KillTimer(w, PREVIEW_TIMER_ID);
+                if let Err(e) = preview(s) {
+                    s.status = e;
+                    s.status_kind = StatusKind::Error;
+                }
+                InvalidateRect(w, std::ptr::null(), 0);
+                1
+            }
+            WM_APP_TRACK_RESET => {
+                KillTimer(w, PREVIEW_TIMER_ID);
+                let id = wp as i32;
+                if let Some(b_idx) = s.bindings.iter().position(|b| b.id == id) {
+                    let field = s.bindings[b_idx].field;
+                    let prev = match s.drag_undo.take() {
+                        Some((_, before_drag)) => before_drag,
+                        None => s.draft.clone(),
+                    };
+                    match model::reset_field(&mut s.draft, field.id) {
+                        Ok(()) => {
+                            s.history.record(prev, &s.draft);
+                            s.compare_original = false;
+                            sync_binding_controls(w, s, b_idx);
+                            sync_enabled(w, s);
+                            s.status = format!(
+                                "Reset {} to default ({}).",
+                                field.label,
+                                field.format_default()
+                            );
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                        }
                     }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                }
+                1
+            }
+            WM_APP_EDIT_ENTER => {
+                let edit_id = wp as i32;
+                match commit_inline_edit(w, s, edit_id) {
+                    Ok(true) => {
+                        s.status =
+                            "Preview updated. Click Apply or press Ctrl+Enter to commit.".into();
+                        s.status_kind = StatusKind::Info;
+                        schedule(w);
+                    }
+                    Ok(false) => {}
                     Err(e) => {
                         s.status = e;
-                        s.status_is_error = true;
+                        s.status_kind = StatusKind::Error;
                     }
                 }
                 InvalidateRect(w, std::ptr::null(), 0);
@@ -789,26 +1649,57 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 let id = GetDlgCtrlID(lp as HWND);
-                if let Some(b) = s.bindings.iter().find(|b| b.id == id)
-                    && let Kind::Number(lo, hi, step) = b.field.kind
+                let code = (wp & 0xffff) as u32;
+                if let Some(b_idx) = s.bindings.iter().position(|b| b.id == id)
+                    && let Kind::Number(lo, hi, step) = s.bindings[b_idx].field.kind
                 {
-                    let field = b.field;
-                    let edit = b.edit;
-                    let value = (lo + SendDlgItemMessageW(w, id, WM_USER, 0, 0) as f64 * step)
-                        .clamp(lo, hi);
+                    let field = s.bindings[b_idx].field;
+                    let edit = s.bindings[b_idx].edit;
+                    if code == TB_THUMBTRACK && s.drag_undo.is_none() {
+                        s.drag_undo = Some((id, s.draft.clone()));
+                    }
+                    let pos = SendDlgItemMessageW(w, id, TBM_GETPOS, 0, 0) as f64;
+                    let value = (lo + pos * step).clamp(lo, hi);
+                    let prev = if code == TB_THUMBTRACK {
+                        None
+                    } else {
+                        Some(
+                            s.drag_undo
+                                .take()
+                                .filter(|(drag_id, _)| *drag_id == id)
+                                .map(|(_, p)| p)
+                                .unwrap_or_else(|| s.draft.clone()),
+                        )
+                    };
                     match model::set(&mut s.draft, field.id, Value::Number(value)) {
                         Ok(()) => {
+                            if let Some(prev) = prev {
+                                s.history.record(prev, &s.draft);
+                            }
+                            s.compare_original = false;
                             s.sync = true;
                             text(w, edit, &number(value));
                             s.sync = false;
+                            if code == TB_ENDTRACK || code != TB_THUMBTRACK {
+                                sync_enabled(w, s);
+                            }
+                            s.status = format!(
+                                "{} = {}{}  (double-click slider to reset to {})",
+                                field.label,
+                                number(value),
+                                field.unit(),
+                                field.format_default()
+                            );
+                            s.status_kind = StatusKind::Info;
+                            InvalidateRect(GetDlgItem(w, id), std::ptr::null(), 0);
                             schedule(w);
                         }
                         Err(e) => {
                             s.status = e;
-                            s.status_is_error = true;
+                            s.status_kind = StatusKind::Error;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
-                    };
+                    }
                 }
                 1
             }
@@ -818,111 +1709,262 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 if s.sync {
                     return 1;
                 }
-                if id == 2 {
+                if id == ID_CANCEL {
                     EndDialog(w, 2);
                     return 1;
                 }
-                if id == 1 {
-                    match commit_edits(w, &mut s)
+                if id == ID_APPLY {
+                    match commit_all_edits(w, s)
                         .and_then(|_| s.draft.validate())
-                        .and_then(|_| preview(&mut s))
-                    {
+                        .and_then(|_| {
+                            s.compare_original = false;
+                            preview(s)
+                        }) {
                         Ok(()) => {
                             s.result = Some(s.draft.clone());
                             EndDialog(w, 1);
                         }
                         Err(e) => {
                             s.status = e;
-                            s.status_is_error = true;
+                            s.status_kind = StatusKind::Error;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
                     }
                     return 1;
                 }
-                if (100..106).contains(&id) && notify == BN_CLICKED {
-                    let next_page = (id - 100) as usize;
+                if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&id) && notify == BN_CLICKED {
+                    let next_page = (id - ID_TAB_BASE) as usize;
                     if next_page != s.page {
+                        if let Err(e) = commit_all_edits(w, s) {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                            return 1;
+                        }
                         s.page = next_page;
-                        build(w, &mut s);
+                        build(w, s);
                     }
                     return 1;
                 }
-                let mut error = None;
-                if notify == BN_CLICKED && id == 13 {
-                    if let Err(e) = model::reset_look(&mut s.draft) {
-                        error = Some(e);
+                if (ID_BG_BASE..ID_BG_BASE + 3).contains(&id) && notify == BN_CLICKED {
+                    s.backdrop = (id - ID_BG_BASE) as usize;
+                    for i in 0..3 {
+                        InvalidateRect(GetDlgItem(w, ID_BG_BASE + i), std::ptr::null(), 0);
                     }
-                    build(w, &mut s);
-                    schedule(w);
+                    if let Err(e) = preview(s) {
+                        s.status = e;
+                        s.status_kind = StatusKind::Error;
+                    }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                    return 1;
                 }
-                if let Some(b) = s.bindings.iter().find(|b| b.id == id || b.edit == id) {
-                    let field = b.field;
-                    let edit = b.edit;
-                    let control = b.id;
-                    let value = match field.kind {
-                        Kind::Toggle if id == control && notify == BN_CLICKED => Some(
-                            Value::Toggle(SendDlgItemMessageW(w, id, BM_GETCHECK, 0, 0) != 0),
-                        ),
-                        Kind::Choice(_) if id == control && notify == CBN_SELCHANGE => Some(
-                            Value::Popup(SendDlgItemMessageW(w, id, CB_GETCURSEL, 0, 0) as i32 + 1),
-                        ),
-                        Kind::Number(_, _, _) if id == edit && notify == EN_KILLFOCUS => {
-                            match value_text(w, edit).replace(',', ".").parse::<f64>() {
-                                Ok(v) => Some(Value::Number(v)),
-                                Err(_) => {
-                                    error = Some(
-                                        "Enter a number; the previous valid value is retained."
-                                            .into(),
-                                    );
-                                    s.sync = true;
-                                    text(
-                                        w,
-                                        edit,
-                                        &number(
-                                            if let Value::Number(v) = model::get(&s.draft, field.id)
-                                            {
-                                                v
-                                            } else {
-                                                0.
-                                            },
-                                        ),
-                                    );
-                                    s.sync = false;
-                                    None
+                if id == ID_COMPARE && notify == BN_CLICKED {
+                    s.compare_original = !s.compare_original;
+                    if let Err(e) = preview(s) {
+                        s.status = e;
+                        s.status_kind = StatusKind::Error;
+                    } else {
+                        s.status = if s.compare_original {
+                            "Showing original effect snapshot before Studio edits.".into()
+                        } else {
+                            "Returned to active Style Studio draft.".into()
+                        };
+                        s.status_kind = StatusKind::Info;
+                    }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                    return 1;
+                }
+                if notify == BN_CLICKED && id == ID_PIXEL_FONT {
+                    let prev = s.draft.clone();
+                    model::reset_text_font(&mut s.draft);
+                    s.history.record(prev, &s.draft);
+                    s.compare_original = false;
+                    build(w, s);
+                    s.status = "Switched back to built-in 5x7 pixel font.".into();
+                    s.status_kind = StatusKind::Info;
+                    schedule(w);
+                    return 1;
+                }
+                if notify == BN_CLICKED && id == ID_UNDO {
+                    let cur = s.draft.clone();
+                    if let Some(prev) = s.history.undo(&cur) {
+                        s.draft = prev;
+                        s.compare_original = false;
+                        build(w, s);
+                        s.status = "Undid last edit.".into();
+                        s.status_kind = StatusKind::Info;
+                        schedule(w);
+                    }
+                    return 1;
+                }
+                if notify == BN_CLICKED && id == ID_REDO {
+                    let cur = s.draft.clone();
+                    if let Some(next) = s.history.redo(&cur) {
+                        s.draft = next;
+                        s.compare_original = false;
+                        build(w, s);
+                        s.status = "Redid edit.".into();
+                        s.status_kind = StatusKind::Info;
+                        schedule(w);
+                    }
+                    return 1;
+                }
+                if notify == BN_CLICKED && id == ID_RESET_PAGE {
+                    let prev = s.draft.clone();
+                    match model::reset_page(&mut s.draft, s.page) {
+                        Ok(()) => {
+                            s.history.record(prev, &s.draft);
+                            s.compare_original = false;
+                            build(w, s);
+                            s.status = format!(
+                                "Reset {} tab to GlitchTrace Default.",
+                                model::PAGES[s.page]
+                            );
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    }
+                    return 1;
+                }
+                if notify == BN_CLICKED && id == ID_RESET_LOOK {
+                    let prev = s.draft.clone();
+                    match model::reset_look(&mut s.draft) {
+                        Ok(()) => {
+                            s.history.record(prev, &s.draft);
+                            s.compare_original = false;
+                            build(w, s);
+                            s.status =
+                                "Reset all 6 appearance pages to GlitchTrace Default.".into();
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    }
+                    return 1;
+                }
+
+                // Per-row reset button
+                if notify == BN_CLICKED
+                    && let Some(b_idx) = s.bindings.iter().position(|b| b.reset_id == id)
+                {
+                    let field = s.bindings[b_idx].field;
+                    let prev = s.draft.clone();
+                    match model::reset_field(&mut s.draft, field.id) {
+                        Ok(()) => {
+                            s.history.record(prev, &s.draft);
+                            s.compare_original = false;
+                            sync_binding_controls(w, s, b_idx);
+                            sync_enabled(w, s);
+                            s.status = format!(
+                                "Reset {} to default ({}).",
+                                field.label,
+                                field.format_default()
+                            );
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                        }
+                    }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                    return 1;
+                }
+
+                // Segmented control click
+                if notify == BN_CLICKED && id >= 700 {
+                    for b_idx in 0..s.bindings.len() {
+                        let b = &s.bindings[b_idx];
+                        if b.seg_count > 0 {
+                            let row = (b.id - 300) as usize;
+                            let base = seg_id(row, 0);
+                            if id >= base && id < base + b.seg_count as i32 {
+                                let k = (id - base) as usize;
+                                let field = b.field;
+                                let prev = s.draft.clone();
+                                match model::set(&mut s.draft, field.id, Value::Popup(k as i32 + 1))
+                                {
+                                    Ok(()) => {
+                                        s.history.record(prev, &s.draft);
+                                        s.compare_original = false;
+                                        sync_binding_controls(w, s, b_idx);
+                                        sync_enabled(w, s);
+                                        s.status_kind = StatusKind::Info;
+                                        schedule(w);
+                                    }
+                                    Err(e) => {
+                                        s.status = e;
+                                        s.status_kind = StatusKind::Error;
+                                    }
                                 }
+                                InvalidateRect(w, std::ptr::null(), 0);
+                                return 1;
                             }
+                        }
+                    }
+                }
+
+                if notify == EN_KILLFOCUS && s.bindings.iter().any(|b| b.edit == id) {
+                    match commit_inline_edit(w, s, id) {
+                        Ok(true) => {
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    }
+                    return 1;
+                }
+
+                if let Some(b_idx) = s.bindings.iter().position(|b| b.id == id) {
+                    let field = s.bindings[b_idx].field;
+                    let value = match field.kind {
+                        Kind::Toggle if notify == BN_CLICKED => {
+                            let cur = matches!(model::get(&s.draft, field.id), Value::Toggle(true));
+                            Some(Value::Toggle(!cur))
+                        }
+                        Kind::Choice(_)
+                            if field.choice_style() == Some(ChoiceStyle::Dropdown)
+                                && notify == CBN_SELCHANGE =>
+                        {
+                            Some(Value::Popup(
+                                SendDlgItemMessageW(w, id, CB_GETCURSEL, 0, 0) as i32 + 1,
+                            ))
                         }
                         _ => None,
                     };
                     if let Some(value) = value {
-                        if let Err(e) = model::set(&mut s.draft, field.id, value) {
-                            error = Some(e);
-                            if let Value::Number(v) = model::get(&s.draft, field.id) {
-                                s.sync = true;
-                                text(w, edit, &number(v));
-                                s.sync = false;
+                        let prev = s.draft.clone();
+                        match model::set(&mut s.draft, field.id, value) {
+                            Ok(()) => {
+                                s.history.record(prev, &s.draft);
+                                s.compare_original = false;
+                                sync_binding_controls(w, s, b_idx);
+                                sync_enabled(w, s);
+                                s.status_kind = StatusKind::Info;
+                                schedule(w);
                             }
-                        } else {
-                            if let (Kind::Number(lo, hi, step), Value::Number(v)) =
-                                (field.kind, value)
-                            {
-                                SendDlgItemMessageW(
-                                    w,
-                                    control,
-                                    TBM_SETPOS,
-                                    1,
-                                    ((v.clamp(lo, hi) - lo) / step).round() as isize,
-                                );
+                            Err(e) => {
+                                s.status = e;
+                                s.status_kind = StatusKind::Error;
                             }
-                            sync_enabled(w, &s);
-                            schedule(w);
                         }
+                        InvalidateRect(w, std::ptr::null(), 0);
                     }
-                }
-                if let Some(e) = error {
-                    s.status = e;
-                    s.status_is_error = true;
-                    InvalidateRect(w, std::ptr::null(), 0);
                 }
                 1
             }
@@ -930,21 +1972,28 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         }
     }
 }
+
 pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, String> {
     initial.validate()?;
     let state = RefCell::new(State {
+        initial: initial.clone(),
         draft: initial,
         result: None,
+        history: HistoryStack::new(64),
+        drag_undo: None,
         page: 0,
+        backdrop: 0,
+        compare_original: false,
         children: Vec::new(),
         bindings: Vec::new(),
+        tooltip: std::ptr::null_mut(),
         cache: LabelCache::default(),
-        preview_bg: make_preview_bg(),
+        preview_bg: make_preview_bg(0),
+        preview_bg_mode: 0,
         pixels: Vec::new(),
-        status:
-            "Choose a page, drag a slider or enter an exact value. Preview uses a sample scene."
-                .into(),
-        status_is_error: false,
+        status: "Double-click any slider to reset to default  ·  Enter updates inline fields."
+            .into(),
+        status_kind: StatusKind::Info,
         sync: false,
         brush: unsafe { CreateSolidBrush(color(BG)) },
         panel: unsafe { CreateSolidBrush(color(PANEL)) },

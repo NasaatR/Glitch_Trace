@@ -2,6 +2,7 @@
 pub const LIST: i32 = 100;
 pub const NAME: i32 = 101;
 pub const STATUS: i32 = 102;
+pub const SEARCH: i32 = 103;
 pub const SAVE: usize = 110;
 pub const UPDATE: usize = 111;
 pub const RENAME: usize = 112;
@@ -10,6 +11,9 @@ pub const DELETE: usize = 114;
 pub const UNDO: usize = 115;
 pub const COPY: usize = 116;
 pub const IMPORT: usize = 117;
+pub const SET_DEFAULT: usize = 118;
+pub const SNAPSHOT: usize = 119;
+
 pub fn presets() -> Vec<u32> {
     fn word(b: &mut Vec<u8>, v: u16) {
         b.extend(v.to_le_bytes());
@@ -40,8 +44,8 @@ pub fn presets() -> Vec<u32> {
     let mut b = Vec::new();
     dword(&mut b, 0x80c8_08c0);
     dword(&mut b, 0);
-    word(&mut b, 15);
-    for v in [0, 0, 350, 222] {
+    word(&mut b, 18);
+    for v in [0, 0, 376, 230] {
         word(&mut b, v);
     }
     word(&mut b, 0);
@@ -52,15 +56,24 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x5000_0000,
-        [8, 7, 334, 12],
+        [8, 7, 360, 11],
         0xffff,
         0x0082,
-        "Choose a saved preset or save the current effect.",
+        "Filter presets, save current effect, or promote a snapshot to My Default.",
     );
     item(
         &mut b,
-        0x50a1_0101,
-        [8, 24, 160, 166],
+        0x5081_0080,
+        [8, 22, 166, 14],
+        SEARCH as u16,
+        0x0081,
+        "",
+    );
+    // LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+    item(
+        &mut b,
+        0x50a1_0151,
+        [8, 40, 166, 158],
         LIST as u16,
         0x0083,
         "",
@@ -68,7 +81,7 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x5000_0000,
-        [178, 22, 164, 12],
+        [184, 20, 184, 11],
         0xffff,
         0x0082,
         "Preset name (Enter saves)",
@@ -76,20 +89,22 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x5081_0080,
-        [178, 36, 164, 15],
+        [184, 34, 184, 15],
         NAME as u16,
         0x0081,
         "",
     );
     for (id, title, x, y, width) in [
-        (SAVE, "Save Current", 178, 60, 78),
-        (UPDATE, "Update", 264, 60, 78),
-        (RENAME, "Rename", 178, 84, 78),
-        (DUPLICATE, "Duplicate", 264, 84, 78),
-        (DELETE, "Delete", 178, 108, 78),
-        (UNDO, "Undo", 264, 108, 78),
-        (COPY, "Copy Selected", 178, 132, 78),
-        (IMPORT, "Paste as New", 264, 132, 78),
+        (SAVE, "Save Current", 184, 56, 88),
+        (UPDATE, "Update", 280, 56, 88),
+        (RENAME, "Rename", 184, 78, 88),
+        (DUPLICATE, "Duplicate", 280, 78, 88),
+        (DELETE, "Delete", 184, 100, 88),
+        (UNDO, "Undo", 280, 100, 88),
+        (COPY, "Copy Selected", 184, 122, 88),
+        (IMPORT, "Paste as New", 280, 122, 88),
+        (SET_DEFAULT, "Set Default", 184, 144, 88),
+        (SNAPSHOT, "JSON…", 280, 144, 88),
     ] {
         item(
             &mut b,
@@ -103,13 +118,13 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x5000_0000,
-        [178, 158, 164, 34],
+        [184, 168, 184, 30],
         STATUS as u16,
         0x0082,
         "",
     );
-    item(&mut b, 0x5001_0001, [178, 198, 78, 18], 1, 0x0080, "Apply");
-    item(&mut b, 0x5001_0000, [264, 198, 78, 18], 2, 0x0080, "Close");
+    item(&mut b, 0x5001_0001, [184, 204, 88, 18], 1, 0x0080, "Apply");
+    item(&mut b, 0x5001_0000, [280, 204, 88, 18], 2, 0x0080, "Close");
     let mut aligned = vec![0u32; b.len().div_ceil(4)];
     unsafe {
         std::ptr::copy_nonoverlapping(b.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), b.len());

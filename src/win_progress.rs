@@ -187,6 +187,10 @@ impl Progress {
                     win_theme::attach_interactive_button(c);
                 }
             }
+            let bar = GetDlgItem(w, 101);
+            if !bar.is_null() {
+                win_theme::apply_control_theme(bar, "");
+            }
             SendDlgItemMessageW(w, 101, PBM_SETRANGE32, 0, 10000);
             SendDlgItemMessageW(w, 101, PBM_SETBARCOLOR, 0, color(ACCENT) as isize);
             SendDlgItemMessageW(w, 101, PBM_SETBKCOLOR, 0, color(EDIT) as isize);

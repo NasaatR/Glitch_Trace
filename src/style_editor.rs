@@ -1,9 +1,10 @@
-//! Host-free Style Studio controls and transaction model.
+//! Host-free Style Studio controls, color conversions, undo/redo history, and transaction model.
 use crate::{
     controls::{self, Value},
     params::Params,
     presets::{LabelContent, Preset},
 };
+
 #[derive(Clone, Copy)]
 pub enum Kind {
     Toggle,
@@ -11,13 +12,97 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     Color,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceStyle {
+    Segmented,
+    Dropdown,
+}
+
 #[derive(Clone, Copy)]
 pub struct Field {
     pub id: Params,
     pub label: &'static str,
     pub kind: Kind,
 }
+
+impl Field {
+    /// Interactive selection presentation chosen by cardinality: 2..=5 -> Segmented, >5 -> Dropdown.
+    pub const fn choice_style(self) -> Option<ChoiceStyle> {
+        match self.kind {
+            Kind::Choice(choices) if choices.len() >= 2 && choices.len() <= 5 => {
+                Some(ChoiceStyle::Segmented)
+            }
+            Kind::Choice(_) => Some(ChoiceStyle::Dropdown),
+            _ => None,
+        }
+    }
+
+    /// Visible unit string displayed alongside numeric fields.
+    pub const fn unit(self) -> &'static str {
+        use Params::*;
+        match self.id {
+            TextScale | TrailFade => "x",
+            LabelOpacity
+            | LabelBackgroundOpacity
+            | FillOpacity
+            | BoxGapSize
+            | LineOpacity
+            | TrailOpacity => "%",
+            LabelOffsetX | TextOffset | LabelPaddingX | LabelPaddingY | LabelRadius
+            | LabelStyleWidth | LabelTracking | BorderWidth | MarkerSize | MarkerWidth
+            | LineWidth | DashLength | GapLength | ArrowSize | TrailWidth => "px",
+            ArrowAngle => "deg",
+            VelocityScale => "s",
+            _ => "",
+        }
+    }
+
+    /// Canonical factory default for this field.
+    pub fn default_value(self) -> Value {
+        controls::factory_value(self.id).unwrap_or_else(|| get(&Preset::default(), self.id))
+    }
+
+    /// True if `preset` differs from the bundled GlitchTrace Default on this field.
+    pub fn is_modified(self, preset: &Preset) -> bool {
+        let cur = get(preset, self.id);
+        let def = self.default_value();
+        match (cur, def) {
+            (Value::Number(a), Value::Number(b)) => (a - b).abs() > 1e-4,
+            _ => cur != def,
+        }
+    }
+
+    /// Compact formatted default value for tooltips and status feedback.
+    pub fn format_default(self) -> String {
+        match self.default_value() {
+            Value::Toggle(true) => "On".into(),
+            Value::Toggle(false) => "Off".into(),
+            Value::Number(v) => {
+                let s = format!("{v:.2}");
+                let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                let unit = self.unit();
+                if unit.is_empty() {
+                    trimmed.to_owned()
+                } else {
+                    format!("{trimmed}{unit}")
+                }
+            }
+            Value::Popup(idx) => match self.kind {
+                Kind::Choice(opts) => opts
+                    .get((idx - 1).max(0) as usize)
+                    .copied()
+                    .unwrap_or("Default")
+                    .to_owned(),
+                _ => idx.to_string(),
+            },
+            Value::Color(c) => format_hex(c),
+        }
+    }
+}
+
 pub const PAGES: [&str; 6] = ["Text", "Plate", "Boxes", "Markers", "Lines", "Motion"];
+
 pub fn fields(page: usize) -> Vec<Field> {
     use Kind::*;
     use Params::*;
@@ -43,7 +128,7 @@ pub fn fields(page: usize) -> Vec<Field> {
                 ]),
             ),
             (TextScale, "Font scale", Number(0.1, 5., 0.1)),
-            (LabelOpacity, "Opacity (%)", Number(0., 100., 1.)),
+            (LabelOpacity, "Opacity", Number(0., 100., 1.)),
             (
                 LabelPosition,
                 "Position",
@@ -72,31 +157,31 @@ pub fn fields(page: usize) -> Vec<Field> {
         1 => &[
             (LabelBackground, "Show plate", Toggle),
             (LabelBackgroundColor, "Plate color", Color),
-            (LabelBackgroundOpacity, "Opacity (%)", Number(0., 100., 1.)),
+            (LabelBackgroundOpacity, "Opacity", Number(0., 100., 1.)),
             (LabelPaddingX, "Padding X", Number(0., 50., 0.5)),
             (LabelPaddingY, "Padding Y", Number(0., 50., 0.5)),
             (LabelRadius, "Corner radius", Number(0., 50., 0.5)),
             (
                 LabelStyle,
                 "Glyph style",
-                Choice(&["Solid", "Outline", "Dot Matrix", "Scanline"]),
+                Choice(&["Solid", "Outline", "Dots", "Scanline"]),
             ),
             (
                 LabelDecoration,
                 "Accent",
-                Choice(&["None", "HUD brackets", "Underline", "Callout", "Data bars"]),
+                Choice(&["None", "Brackets", "Line", "Callout", "Bars"]),
             ),
             (LabelStyleWidth, "Style thickness", Number(0.25, 4., 0.05)),
-            (LabelTracking, "Pixel font spacing", Number(0., 20., 0.5)),
+            (LabelTracking, "Letter spacing", Number(0., 20., 0.5)),
         ],
         2 => &[
             (Boxes, "Show boxes", Toggle),
             (BorderColor, "Border color", Color),
             (BorderWidth, "Border width", Number(0., 20., 0.5)),
             (FillColor, "Fill color", Color),
-            (FillOpacity, "Fill opacity (%)", Number(0., 100., 1.)),
+            (FillOpacity, "Fill opacity", Number(0., 100., 1.)),
             (BoxGaps, "Corner gaps", Toggle),
-            (BoxGapSize, "Gap size (%)", Number(0., 100., 1.)),
+            (BoxGapSize, "Gap size", Number(0., 100., 1.)),
         ],
         3 => &[
             (Markers, "Show markers", Toggle),
@@ -108,7 +193,7 @@ pub fn fields(page: usize) -> Vec<Field> {
         4 => &[
             (Lines, "Show connections", Toggle),
             (LineColor, "Line color", Color),
-            (LineOpacity, "Opacity (%)", Number(0., 100., 1.)),
+            (LineOpacity, "Opacity", Number(0., 100., 1.)),
             (LineWidth, "Thickness", Number(0., 10., 0.25)),
             (Curvature, "Curvature", Number(-1., 1., 0.01)),
             (Dashed, "Dashed", Toggle),
@@ -116,6 +201,8 @@ pub fn fields(page: usize) -> Vec<Field> {
             (GapLength, "Gap length", Number(0., 100., 1.)),
             (Arrows, "Arrowheads", Toggle),
             (ArrowSize, "Arrow size", Number(0., 50., 1.)),
+            (ArrowAngle, "Arrow angle", Number(1., 89., 1.)),
+            (ArrowFilled, "Filled arrows", Toggle),
         ],
         _ => &[
             (TrailsEnabled, "Show trails", Toggle),
@@ -127,19 +214,15 @@ pub fn fields(page: usize) -> Vec<Field> {
             (
                 TrailFrames,
                 "Motion window",
-                Choice(&["1 frame", "2 frames", "4 frames", "8 frames", "16 frames"]),
+                Choice(&["1f", "2f", "4f", "8f", "16f"]),
             ),
             (TrailColor, "Motion color", Color),
             (TrailWidth, "Thickness", Number(0., 20., 0.5)),
-            (TrailOpacity, "Opacity (%)", Number(0., 100., 1.)),
+            (TrailOpacity, "Opacity", Number(0., 100., 1.)),
             (TrailFade, "Fade", Number(0.25, 4., 0.05)),
             (VelocityVectors, "Velocity vectors", Toggle),
-            (VelocityScale, "Vector seconds", Number(0.01, 2., 0.01)),
-            (
-                SpeedUnits,
-                "Speed units",
-                Choice(&["Pixels / second", "Pixels / frame"]),
-            ),
+            (VelocityScale, "Vector scale", Number(0.01, 2., 0.01)),
+            (SpeedUnits, "Speed units", Choice(&["px / s", "px / f"])),
         ],
     };
     data.iter()
@@ -150,6 +233,7 @@ pub fn fields(page: usize) -> Vec<Field> {
         })
         .collect()
 }
+
 pub fn get(p: &Preset, id: Params) -> Value {
     controls::values(p)
         .into_iter()
@@ -157,6 +241,7 @@ pub fn get(p: &Preset, id: Params) -> Value {
         .expect("editor control is registered")
         .1
 }
+
 pub fn set(p: &mut Preset, id: Params, value: Value) -> Result<(), String> {
     let mut next = p.clone();
     let s = &mut next.settings;
@@ -170,6 +255,7 @@ pub fn set(p: &mut Preset, id: Params, value: Value) -> Result<(), String> {
             BoxGaps => s.gaps = v,
             Dashed => s.dashed = v,
             Arrows => s.arrows = v,
+            ArrowFilled => s.arrow_filled = v,
             LabelBackground => s.text_background = v,
             LabelBold => {
                 s.typography.bold = v;
@@ -208,6 +294,7 @@ pub fn set(p: &mut Preset, id: Params, value: Value) -> Result<(), String> {
                 DashLength => s.dash = v,
                 GapLength => s.gap = v,
                 ArrowSize => s.arrow_size = v,
+                ArrowAngle => s.arrow_angle = v,
                 TrailWidth => s.motion.width = v,
                 TrailOpacity => s.motion.opacity = v / 100.,
                 TrailFade => s.motion.fade = v,
@@ -257,16 +344,219 @@ pub fn set(p: &mut Preset, id: Params, value: Value) -> Result<(), String> {
     *p = next;
     Ok(())
 }
+
+/// Resets a single parameter to its bundled GlitchTrace Default while preserving unrelated values.
+pub fn reset_field(p: &mut Preset, id: Params) -> Result<(), String> {
+    let factory = Preset::default();
+    if id == Params::LabelBold {
+        p.settings.typography.bold = factory.settings.typography.bold;
+        p.validate()?;
+        return Ok(());
+    }
+    set(p, id, get(&factory, id))
+}
+
+/// Resets all fields belonging to a single Style Studio page (`0..6`).
+pub fn reset_page(p: &mut Preset, page: usize) -> Result<(), String> {
+    let mut next = p.clone();
+    for f in fields(page) {
+        reset_field(&mut next, f.id)?;
+    }
+    if page == 0 {
+        next.settings.typography.font_family.clear();
+        next.settings.typography.system_font = false;
+    }
+    next.validate()?;
+    *p = next;
+    Ok(())
+}
+
+/// Resets all six appearance pages to GlitchTrace Default, preserving detection and custom/template raw text.
 pub fn reset_look(p: &mut Preset) -> Result<(), String> {
     let factory = Preset::default();
+    let mut next = p.clone();
     for page in 0..6 {
         for f in fields(page) {
-            set(p, f.id, get(&factory, f.id))?;
+            set(&mut next, f.id, get(&factory, f.id))?;
         }
     }
+    next.settings.typography.font_family.clear();
+    next.settings.typography.system_font = false;
+    next.validate()?;
+    *p = next;
+    Ok(())
+}
+
+/// Reverts system font choice back to the built-in 5x7 pixel lettering.
+pub fn reset_text_font(p: &mut Preset) {
     p.settings.typography.font_family.clear();
     p.settings.typography.system_font = false;
-    Ok(())
+    p.settings.typography.bold = false;
+}
+
+/// Counts fields on `page` whose values differ between `a` and `b`.
+pub fn page_diff_count(a: &Preset, b: &Preset, page: usize) -> usize {
+    let mut count = fields(page)
+        .into_iter()
+        .filter(|f| match (get(a, f.id), get(b, f.id)) {
+            (Value::Number(x), Value::Number(y)) => (x - y).abs() > 1e-4,
+            (x, y) => x != y,
+        })
+        .count();
+    if page == 0
+        && (a.settings.typography.font_family != b.settings.typography.font_family
+            || a.settings.typography.system_font != b.settings.typography.system_font)
+    {
+        count += 1;
+    }
+    count
+}
+
+pub fn format_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+/// Parses `#RRGGBB`, `RRGGBB`, `#RGB`, `RGB`, or `R, G, B` / `R G B` into `[u8; 3]`.
+pub fn parse_hex_or_rgb(raw: &str) -> Option<[u8; 3]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some([r, g, b]);
+    }
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = [0u8; 3];
+        for (i, ch) in hex.as_bytes().iter().enumerate() {
+            let nib = u8::from_str_radix(std::str::from_utf8(&[*ch]).ok()?, 16).ok()?;
+            out[i] = nib * 17;
+        }
+        return Some(out);
+    }
+    if !trimmed.starts_with('#') {
+        let parts: Vec<&str> = trimmed
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() == 3 {
+            let r = parts[0].parse::<u8>().ok()?;
+            let g = parts[1].parse::<u8>().ok()?;
+            let b = parts[2].parse::<u8>().ok()?;
+            return Some([r, g, b]);
+        }
+    }
+    None
+}
+
+/// Converts sRGB `[0..255; 3]` to `(hue_deg [0..360), sat [0..1], val [0..1])`.
+pub fn rgb_to_hsv(rgb: [u8; 3]) -> (f32, f32, f32) {
+    let r = f32::from(rgb[0]) / 255.0;
+    let g = f32::from(rgb[1]) / 255.0;
+    let b = f32::from(rgb[2]) / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let v = max;
+    let s = if max <= 0.0 { 0.0 } else { d / max };
+    let mut h = if d <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    if h >= 360.0 {
+        h -= 360.0;
+    }
+    (h, s, v)
+}
+
+/// Converts `(hue_deg, sat [0..1], val [0..1])` to sRGB `[0..255; 3]`.
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (rp, gp, bp) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((rp + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((gp + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((bp + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Bounded Undo / Redo snapshot history for Style Studio drafts.
+pub struct HistoryStack {
+    undo: Vec<Preset>,
+    redo: Vec<Preset>,
+    cap: usize,
+}
+
+impl HistoryStack {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    pub fn record(&mut self, prev: Preset, next: &Preset) {
+        if controls::same_values(&prev, next) {
+            return;
+        }
+        if self.undo.len() >= self.cap {
+            self.undo.remove(0);
+        }
+        self.undo.push(prev);
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self, current: &Preset) -> Option<Preset> {
+        let prev = self.undo.pop()?;
+        if self.redo.len() >= self.cap {
+            self.redo.remove(0);
+        }
+        self.redo.push(current.clone());
+        Some(prev)
+    }
+
+    pub fn redo(&mut self, current: &Preset) -> Option<Preset> {
+        let next = self.redo.pop()?;
+        if self.undo.len() >= self.cap {
+            self.undo.remove(0);
+        }
+        self.undo.push(current.clone());
+        Some(next)
+    }
 }
 
 pub fn dialog_template() -> Vec<u32> {
@@ -274,7 +564,7 @@ pub fn dialog_template() -> Vec<u32> {
     b.extend(0x80c8_08c0u32.to_le_bytes());
     b.extend(0u32.to_le_bytes());
     b.extend(0u16.to_le_bytes());
-    for n in [0u16, 0, 650, 365, 0, 0] {
+    for n in [0u16, 0, 700, 375, 0, 0] {
         b.extend(n.to_le_bytes());
     }
     for s in ["GlitchTrace — Style Studio"] {
@@ -291,4 +581,85 @@ pub fn dialog_template() -> Vec<u32> {
         std::ptr::copy_nonoverlapping(b.as_ptr(), out.as_mut_ptr().cast(), b.len());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choice_semantics_assign_segmented_for_2_to_5_and_dropdown_above_5() {
+        let mut saw_segmented = false;
+        let mut saw_dropdown = false;
+        for page in 0..PAGES.len() {
+            for f in fields(page) {
+                if let Kind::Choice(opts) = f.kind {
+                    let style = f.choice_style().unwrap();
+                    if opts.len() <= 5 {
+                        assert_eq!(style, ChoiceStyle::Segmented, "{}", f.label);
+                        saw_segmented = true;
+                    } else {
+                        assert_eq!(style, ChoiceStyle::Dropdown, "{}", f.label);
+                        saw_dropdown = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_segmented && saw_dropdown);
+    }
+
+    #[test]
+    fn hex_and_rgb_parsing_and_hsv_roundtrip_work_across_formats() {
+        assert_eq!(parse_hex_or_rgb("#ff8800"), Some([255, 136, 0]));
+        assert_eq!(parse_hex_or_rgb("1a2b3c"), Some([0x1a, 0x2b, 0x3c]));
+        assert_eq!(parse_hex_or_rgb("#0f8"), Some([0x00, 0xff, 0x88]));
+        assert_eq!(parse_hex_or_rgb("12, 34, 56"), Some([12, 34, 56]));
+        assert_eq!(parse_hex_or_rgb("256,0,0"), None);
+        assert_eq!(parse_hex_or_rgb("#zz0000"), None);
+
+        for c in [
+            [255, 0, 0],
+            [0, 255, 128],
+            [45, 109, 168],
+            [200, 200, 200],
+            [0, 0, 0],
+        ] {
+            let (h, s, v) = rgb_to_hsv(c);
+            let back = hsv_to_rgb(h, s, v);
+            for i in 0..3 {
+                assert!(
+                    c[i].abs_diff(back[i]) <= 1,
+                    "{c:?} -> ({h},{s},{v}) -> {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_field_and_page_resets_and_history_stack_preserve_other_settings() {
+        let mut p = Preset::default();
+        let before = p.clone();
+        set(&mut p, Params::BorderWidth, Value::Number(12.0)).unwrap();
+        set(&mut p, Params::MarkerSize, Value::Number(42.0)).unwrap();
+        assert_eq!(page_diff_count(&p, &before, 2), 1);
+        assert_eq!(page_diff_count(&p, &before, 3), 1);
+
+        reset_field(&mut p, Params::BorderWidth).unwrap();
+        assert_eq!(
+            get(&p, Params::BorderWidth),
+            get(&before, Params::BorderWidth)
+        );
+        assert_eq!(get(&p, Params::MarkerSize), Value::Number(42.0));
+
+        let mut stack = HistoryStack::new(8);
+        let p0 = p.clone();
+        set(&mut p, Params::LineWidth, Value::Number(6.5)).unwrap();
+        stack.record(p0.clone(), &p);
+        assert!(stack.can_undo() && !stack.can_redo());
+        let u = stack.undo(&p).unwrap();
+        assert_eq!(get(&u, Params::LineWidth), get(&p0, Params::LineWidth));
+        assert!(stack.can_redo());
+        let r = stack.redo(&u).unwrap();
+        assert_eq!(get(&r, Params::LineWidth), Value::Number(6.5));
+    }
 }
