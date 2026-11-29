@@ -39,7 +39,7 @@ Integrated Linux: 120 Rust tests passed; formatting/clippy; three Python archive
 checks; version and parameter invariants; 19 production-generated JSX mock checks;
 Acorn 8.15.0 strict ES3 with seven self-tests and five exact host source payloads.
 The preserved three-region example also ran successfully. These are actual source
-checks, not AE execution. Windows CI evidence is recorded after the pushed run.
+checks, not AE execution. Windows CI evidence follows below.
 
 The user-reported nine-Nulls-then-crash case remains unaccepted in AE. No GPU/MFR,
 reference fidelity, Windows UI or AE success is inferred from this integration.
@@ -50,3 +50,23 @@ First Windows run 46218896243 passed native tests, MSVC link, PE/load and
 install/reinstall/uninstall checks, then failed only because cleanup attempted
 to remove the directory already removed by Inno. Guarded that optional final
 cleanup with Test-Path; original lifecycle assertions remain unchanged.
+
+## Final Windows integration validation
+
+- Source commit: f6d1ecf4f55afb7db065bd203bb20f5019004bba.
+- Run: https://github.com/NasaatR/Glitch_Trace/actions/runs/46219212396 — success.
+- Rust 1.99.1, windows-2025/MSVC; 122 native Windows Rust tests passed,
+  format/clippy, exact lockfile offline build, parameter/version checks, 19 JSX
+  mock contracts and strict ES3 template/four generated payloads passed.
+- Release AEX linked; x64/PiPL/entrypoints and Windows LoadLibrary/FreeLibrary
+  passed. Inno installation/reinstallation/hash/backups/uninstallation checks
+  passed. The optional final cleanup accepts the directory already being gone.
+- Setup/Portable, SHA256SUMS and BUILD_REPORT uploaded as validation artifact
+  15293049055 (90-day CI retention; not a new issued end-user v4.6 release).
+  Artifact ZIP digest reported by GitHub:
+  2c92c0fd5d8ccdaff037492657739eb2bcceed2d5d30a8a9c5ffef8a89574876.
+- Only documentation records change after this successful source run. Native
+  runtime, assets, installer implementation and parameter identities remain the
+  returned source; Build-Windows.ps1 has the cleanup-only integration fix.
+- AE was not launched. Reported Null crash, host UI/render/reference parity and
+  GPU/MFR remain open. Previously issued GNU packages remain unchanged.

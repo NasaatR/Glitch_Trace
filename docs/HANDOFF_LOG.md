@@ -433,3 +433,16 @@ commit. See PROVENANCE and CONTINUE for recorded anchors and safe O/S/G comparis
 - Gaps: actual AE crash/host/reference/GPU/MFR acceptance remains open.
 - Next: inspect exact integration CI, then actual crash-project retest. No
   unrelated feature changes or automatic new user binary release requested.
+
+## 2026-11-29 — Account A GitHub validation completed
+
+- Integrated source published to main: e37bebcddc5c6de64ea489f6e7af53d0de4dd336.
+- Fixed cleanup-only Build-Windows.ps1 issue in f6d1ecf4f55afb7db065bd203bb20f5019004bba:
+  Inno had already removed its temporary install folder. All lifecycle assertions
+  retained; no effect/installer product behavior changed.
+- Windows CI 46219212396 passed: 122 Rust tests, fmt/clippy, parameter/version,
+  JSX mock/strict ES3 gates, MSVC AEX release/PE/load, Inno install/reinstall/
+  uninstall and package upload. Artifact 15293049055 is validation-only.
+- Local Linux 120-test evidence remains valid. No AE run/new stable host claim.
+- Main is connected canonical source again. Next product task: actual AE crash
+  reproduction/retest; do not overwrite issued v4.6 GNU binaries with CI bytes.

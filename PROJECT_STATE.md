@@ -21,7 +21,10 @@ so the owner's new common factory default remains untouched.
 Local integrated checks: 120 Rust tests, formatting, clippy, parameter compatibility,
 version consistency, three request-only archive tests, 19 generated-JSX mock
 contracts, seven ES3 parser self-tests and five exact template/generated JSX gates.
-Windows validation is pending the integration's CI run; it is not AE execution.
+Windows validation passed on f6d1ecf4f55afb7db065bd203bb20f5019004bba:
+122 Windows Rust tests, MSVC link, PE/LoadLibrary, installer install/reinstall/
+uninstall and artifact packaging. Run: https://github.com/NasaatR/Glitch_Trace/actions/runs/46219212396.
+This is not AE execution.
 CI builds are clearly validation artifacts. Existing issued v4.6 GNU package bytes
 are not replaced/released as a different MSVC build under that version.
 
