@@ -290,8 +290,13 @@ impl Range {
             return Err("The selected layer/work area has no valid frame range".into());
         }
         let dt = f64::from(frame_ticks) / f64::from(scale);
-        let first = (start / dt - 1e-8).ceil() as i64;
-        let last = (end / dt - 1e-8).ceil() as i64;
+        let start_f = start / dt - 1e-8;
+        let end_f = end / dt - 1e-8;
+        if !start_f.is_finite() || !end_f.is_finite() || end_f > f64::from(i32::MAX) {
+            return Err("Frame clock is outside AE's supported range".into());
+        }
+        let first = start_f.ceil() as i64;
+        let last = end_f.ceil() as i64;
         let count = usize::try_from(last - first).map_err(|_| "Invalid frame range")?;
         if count == 0 || count > MAX_FRAMES {
             return Err("Choose a range containing 1–30000 composition frames".into());
@@ -352,12 +357,31 @@ pub fn export(
             };
             let c = b.center();
             let raw = v.bounds.center();
-            let velocity = n.checked_sub(1).map(|i| {
+            let velocity = n.checked_sub(1).and_then(|i| {
                 let prior = &t.samples[i];
                 let q = prior.bounds.center();
-                let dt = (v.time - prior.time) as f32;
-                [(raw[0] - q[0]) / dt, (raw[1] - q[1]) / dt]
+                let dt = v.time - prior.time;
+                if !dt.is_finite() || dt <= 0. {
+                    return None;
+                }
+                let vx = ((f64::from(raw[0]) - f64::from(q[0])) / dt) as f32;
+                let vy = ((f64::from(raw[1]) - f64::from(q[1])) / dt) as f32;
+                (vx.is_finite() && vy.is_finite()).then_some([vx, vy])
             });
+            let width = b.x1 - b.x0;
+            let height = b.y1 - b.y0;
+            let speed = velocity.map(|v| v[0].hypot(v[1]));
+            if ![v.time, v.frame as f64].iter().all(|n| n.is_finite())
+                || ![b.x0, b.y0, c[0], c[1], width, height]
+                    .iter()
+                    .all(|n| n.is_finite())
+                || [speed, velocity.map(|v| v[0]), velocity.map(|v| v[1])]
+                    .iter()
+                    .flatten()
+                    .any(|n| !n.is_finite())
+            {
+                return Err("Tracked coordinates are outside the supported numeric range".into());
+            }
             samples.push(Sample {
                 time: v.time,
                 comp_time: Some(v.time),
@@ -366,9 +390,9 @@ pub fn export(
                 y: b.y0,
                 cx: c[0],
                 cy: c[1],
-                width: b.x1 - b.x0,
-                height: b.y1 - b.y0,
-                speed: velocity.map(|v| v[0].hypot(v[1])),
+                width,
+                height,
+                speed,
                 vx: velocity.map(|v| v[0]),
                 vy: velocity.map(|v| v[1]),
                 text: String::new(),

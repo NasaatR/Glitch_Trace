@@ -810,17 +810,16 @@ fn make_label(b: Box2, index: usize, text: &str, s: &Settings, w: usize, h: usiz
         .get(index)
         .cloned()
         .or_else(|| s.custom_label.clone());
-    let text = if raster.is_some() {
-        String::new()
+    let text = text.to_string();
+    let rows = if raster.is_some() {
+        Vec::new()
     } else {
-        text.to_string()
+        text.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .split('\n')
+            .map(|s| s.chars().collect::<Vec<_>>())
+            .collect::<Vec<_>>()
     };
-    let rows = text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .map(|s| s.chars().collect::<Vec<_>>())
-        .collect::<Vec<_>>();
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let size = match &raster {
         Some(label) => [

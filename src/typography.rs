@@ -92,7 +92,12 @@ pub fn readout(
         if t.decimals == 0 {
             format!("{}", v.round() as i32)
         } else {
-            format!("{:.*}", t.decimals, if v == 0. { 0. } else { v })
+            let text = format!("{:.*}", t.decimals, v);
+            if text.starts_with('-') && text[1..].chars().all(|c| c == '0' || c == '.') {
+                text[1..].into()
+            } else {
+                text
+            }
         }
     };
     let (x, y) = ((b.x0 + origin[0]) / scale[0], (b.y0 + origin[1]) / scale[1]);
@@ -103,7 +108,8 @@ pub fn readout(
         3 => format!("#{:03}", index + 1),
         4 => format!(
             "a:{:.1}%",
-            100. * (b.x1 - b.x0) * (b.y1 - b.y0) / (canvas[0].max(1) * canvas[1].max(1)) as f32
+            100. * (b.x1 - b.x0) * (b.y1 - b.y0)
+                / (canvas[0].max(1) as f32 * canvas[1].max(1) as f32)
         ),
         5 => format!("#{:03} {}x{}", index + 1, number(w), number(h)),
         6 => format!(

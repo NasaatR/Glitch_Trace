@@ -177,3 +177,19 @@ fn failed_commit_cleans_pending_files_and_corrupt_load_does_not_overwrite_data()
     assert!(presets::load(&blocked).is_err());
     fs::remove_dir_all(p).unwrap();
 }
+#[test]
+fn rapid_sequential_saves_never_collide_on_pending_names() {
+    let p = temp();
+    let path = p.join("MyDefault.json");
+    let mut preset = Preset::default();
+    for i in 0..20 {
+        preset.custom_text = format!("save-{i}");
+        presets::save(&path, &preset).unwrap();
+    }
+    assert_eq!(
+        presets::load(&path).unwrap().unwrap().custom_text,
+        "save-19"
+    );
+    assert_eq!(fs::read_dir(&p).unwrap().count(), 1);
+    fs::remove_dir_all(p).unwrap();
+}

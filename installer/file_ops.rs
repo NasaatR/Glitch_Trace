@@ -7,6 +7,7 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -136,6 +137,7 @@ fn duplicates(roots: &[PathBuf], active: &Path) -> io::Result<Vec<PathBuf>> {
             }
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if meta.is_file()
+                && meta.len() <= 64 * 1024 * 1024
                 && name.starts_with("glitchtrace")
                 && name.ends_with(".aex")
                 && path_key(&path) != active
@@ -201,7 +203,12 @@ fn install_inner(
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let id = format!("{stamp}-{}", std::process::id());
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = format!(
+        "{stamp}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
     let session = recovery.join(format!("Update-{id}"));
     fs::create_dir(&session)?;
     let mut stage = Stage {

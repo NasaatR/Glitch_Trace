@@ -2,7 +2,6 @@
 use crate::{
     analysis::Analysis,
     core::{Box2, Settings},
-    templates,
 };
 use serde::Serialize;
 #[derive(Clone, Debug, Serialize)]
@@ -164,10 +163,13 @@ fn cell(text: &str) -> String {
     format!("\"{}{}\"", prefix, text.replace('"', "\"\""))
 }
 fn numeric(v: f64) -> String {
-    templates::number(v, 6)
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_string()
+    let text = format!("{v:.6}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0".into()
+    } else {
+        trimmed.into()
+    }
 }
 pub fn csv(data: &Export) -> String {
     let mut bytes = Vec::new();

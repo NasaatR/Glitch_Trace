@@ -122,3 +122,32 @@ fn reverse_samples_increase_source_time_and_nonfinite_coordinates_are_rejected()
     s.scale = [1e-40; 2];
     assert!(export::build(&a, &s).is_err());
 }
+#[test]
+fn csv_preserves_six_decimal_ntsc_clocks_and_normalizes_negative_zero() {
+    let mut s = Settings {
+        time: 1001. / 30000.,
+        interval: 1001. / 30000.,
+        frame: 1.,
+        origin: [-1e-9, 0.],
+        ..Settings::legacy_v4()
+    };
+    s.export.recent = false;
+    let a = analysis::from_regions(
+        vec![Box2 {
+            x0: 0.,
+            y0: 0.,
+            x1: 10.123456,
+            y1: 20.,
+        }],
+        None,
+        [100, 100],
+        &s,
+        &mut || true,
+    )
+    .unwrap();
+    let csv = export::csv(&export::build(&a, &s).unwrap());
+    let row = csv.lines().nth(1).unwrap();
+    assert!(row.starts_with("1,0.033367,1,0,0,"), "{row}");
+    assert!(!row.contains(",-0,"), "{row}");
+    assert!(row.contains(",10.123456,"), "{row}");
+}

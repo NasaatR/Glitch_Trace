@@ -5,6 +5,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 const MAX_BYTES: u64 = 128 * 1024;
@@ -180,7 +181,12 @@ pub(crate) fn write_verified(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let pending = parent.join(format!(".MyDefault-{}-{stamp}.pending", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let pending = parent.join(format!(
+        ".MyDefault-{}-{stamp}-{}.pending",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut created = false;
     let result = (|| {
         let mut f = fs::OpenOptions::new()

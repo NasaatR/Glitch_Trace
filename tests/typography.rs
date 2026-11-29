@@ -313,3 +313,39 @@ fn quick_looks_preserve_detection_graphics_custom_text_and_unchanged_parameter_s
     }
     assert!(glitchtrace::text_looks::apply(&current, 4).is_none());
 }
+#[test]
+fn procedural_readout_normalizes_negative_zero_and_raster_data_bars_hash_label_text() {
+    let tiny_neg = Box2 {
+        x0: -0.0004,
+        y0: -0.0004,
+        x1: 10.,
+        y1: 10.,
+    };
+    let text = typography::readout(
+        tiny_neg,
+        0,
+        [1.; 2],
+        [0.; 2],
+        [100, 100],
+        &Typography {
+            decimals: 2,
+            ..Typography::default()
+        },
+    );
+    assert_eq!(text, "x:0.00 y:0.00");
+
+    let (pixels, mut s) = scene();
+    let raster = std::sync::Arc::new(core::LabelRaster {
+        width: 16,
+        height: 8,
+        alpha: vec![255; 16 * 8],
+    });
+    s.typography.decoration = 4;
+    s.label_mode = 1;
+    s.custom_label = Some(raster);
+    s.custom_text = "ALPHA".into();
+    let a = core::render(&pixels, 160, 100, &s, || true).unwrap().pixels;
+    s.custom_text = "OMEGA".into();
+    let b = core::render(&pixels, 160, 100, &s, || true).unwrap().pixels;
+    assert_ne!(a, b);
+}

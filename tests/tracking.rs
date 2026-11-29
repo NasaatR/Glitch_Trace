@@ -236,3 +236,29 @@ fn animation_csv_json_keep_comp_clock_lifetimes_and_stride_metadata() {
     settings.export.bake_step = 0;
     assert!(tracking::export(vec![], &Range::new(0., 1., 1, 25).unwrap(), &settings).is_err());
 }
+#[test]
+fn extreme_range_timestamps_and_nonfinite_export_values_are_rejected() {
+    assert!(Range::new(1e300, 2e300, 1, 25).is_err());
+    assert!(Range::new(0., 1e300, 1, 25).is_err());
+    let track = tracking::Track {
+        id: 1,
+        samples: vec![tracking::Observation {
+            frame: 0,
+            time: 0.,
+            bounds: Box2 {
+                x0: f32::NAN,
+                y0: 0.,
+                x1: 2.,
+                y1: 2.,
+            },
+        }],
+    };
+    assert!(
+        tracking::export(
+            vec![track],
+            &Range::new(0., 1., 1, 25).unwrap(),
+            &Settings::default(),
+        )
+        .is_err()
+    );
+}

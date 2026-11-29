@@ -150,6 +150,12 @@ fn repeat_update_is_idempotent_and_recovery_cannot_be_inside_plugin_roots() {
         .is_err()
     );
     assert_eq!(fs::read(app.join("GlitchTrace.aex")).unwrap(), plugin);
+    // Rapid sequential updates must generate unique recovery/staging IDs even within one clock tick.
+    for i in 0u8..5 {
+        let mut next = plugin.clone();
+        next.push(i);
+        file_ops::install(&app, &recovery, &roots, &[("GlitchTrace.aex", &next)]).unwrap();
+    }
     fs::remove_dir_all(base).unwrap();
 }
 #[test]
