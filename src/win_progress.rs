@@ -73,13 +73,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let mut buf = [0u16; 64];
                     let n = GetDlgItemTextW(w, d.CtlID as i32, buf.as_mut_ptr(), 64);
                     let title = String::from_utf16_lossy(&buf[..n as usize]);
-                    win_theme::draw_button(
-                        d.hDC,
-                        d.rcItem,
-                        &title,
-                        ButtonKind::Secondary,
-                        d.itemState,
-                    );
+                    win_theme::draw_button_item(d, &title, ButtonKind::Secondary);
                     return 1;
                 }
                 _ => {}
@@ -177,6 +171,9 @@ impl Progress {
                     std::ptr::null(),
                 );
                 SendMessageW(c, WM_SETFONT, SendMessageW(w, WM_GETFONT, 0, 0) as usize, 1);
+                if id == 2 {
+                    win_theme::attach_interactive_button(c);
+                }
             }
             SendDlgItemMessageW(w, 101, PBM_SETRANGE32, 0, 10000);
             SendDlgItemMessageW(w, 101, PBM_SETBARCOLOR, 0, color(ACCENT) as isize);

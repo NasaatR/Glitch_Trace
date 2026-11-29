@@ -318,6 +318,7 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                         GWL_STYLE,
                         (style & !0xf) | BS_OWNERDRAW as isize,
                     );
+                    win_theme::attach_interactive_button(btn);
                 }
             }
             let state = &*(l as *const DialogState);
@@ -351,7 +352,7 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     } else {
                         ButtonKind::Secondary
                     };
-                    win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
+                    win_theme::draw_button_item(d, &title, kind);
                     return 1;
                 }
                 _ => {}

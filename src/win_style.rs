@@ -6,8 +6,8 @@ use crate::{
     presets::{LabelContent, Preset},
     style_editor::{self as model, Field, Kind},
     win_theme::{
-        self, BG, ButtonKind, EDIT, EDIT_BORDER, ERROR_BG, ERROR_BORDER, ERROR_TEXT, PANEL,
-        PANEL_BORDER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIEWPORT_BORDER, color, wide,
+        self, BG, ButtonKind, EDIT, ERROR_BG, ERROR_BORDER, ERROR_TEXT, PANEL, PANEL_BORDER,
+        TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIEWPORT_BORDER, color, wide,
     },
 };
 use std::{
@@ -229,14 +229,16 @@ unsafe fn build(w: HWND, s: &mut State) {
                     } else {
                         String::new()
                     };
-                    s.children.push(child(
+                    let h = child(
                         w,
                         "BUTTON",
                         &label,
                         id,
                         [736, y, 222, 25],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
-                    ));
+                    );
+                    win_theme::attach_interactive_button(h);
+                    s.children.push(h);
                 }
             }
             s.bindings.push(Binding {
@@ -550,7 +552,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             s.title_font = win_theme::derive_font(base_font, 4, FW_SEMIBOLD as i32);
             s.caption_font = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
             for (i, page) in model::PAGES.iter().enumerate() {
-                child(
+                let h = child(
                     w,
                     "BUTTON",
                     page,
@@ -558,6 +560,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     [24 + i as i32 * 88, 48, 82, 28],
                     WS_TABSTOP | BS_OWNERDRAW as u32,
                 );
+                win_theme::attach_interactive_button(h);
             }
             for (id, title, r) in [
                 (10, "Choose Font…", [24, 482, 168, 30]),
@@ -567,7 +570,8 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 (1, "Apply", [796, 550, 86, 32]),
                 (2, "Cancel", [890, 550, 86, 32]),
             ] {
-                child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
+                let h = child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
+                win_theme::attach_interactive_button(h);
             }
             build(w, &mut s);
             if let Err(e) = preview(&mut s) {
@@ -717,36 +721,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     .find(|b| b.id == d.CtlID as i32 && matches!(b.field.kind, Kind::Color))
                     && let Value::Color(c) = model::get(&s.draft, b.field.id)
                 {
-                    let disabled = d.itemState & ODS_DISABLED != 0;
-                    let pressed = d.itemState & ODS_SELECTED != 0;
-                    let fill = if disabled {
-                        win_theme::BUTTON_DISABLED
-                    } else if pressed {
-                        win_theme::BUTTON_PRESSED
-                    } else {
-                        EDIT
-                    };
-                    let border = if disabled { PANEL_BORDER } else { EDIT_BORDER };
-                    win_theme::rounded_rect(d.hDC, d.rcItem, 8, fill, Some(border));
-                    let mut sw = d.rcItem;
-                    sw.left += 8;
-                    sw.right = sw.left + 24;
-                    sw.top += 5;
-                    sw.bottom -= 5;
-                    let rgb = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
-                    win_theme::rounded_rect(d.hDC, sw, 4, rgb, Some(0x6b7788));
-                    let mut text_rect = d.rcItem;
-                    text_rect.left = sw.right + 6;
-                    win_theme::draw_text(
-                        d.hDC,
-                        text_rect,
-                        &title,
-                        if disabled { TEXT_MUTED } else { TEXT_PRIMARY },
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-                    if d.itemState & ODS_FOCUS != 0 && !disabled {
-                        win_theme::draw_focus_ring(d.hDC, d.rcItem, 8);
-                    }
+                    win_theme::draw_color_button(d, &title, c);
                 } else {
                     let kind = if (100..106).contains(&d.CtlID) {
                         ButtonKind::Tab {
@@ -757,7 +732,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     } else {
                         ButtonKind::Secondary
                     };
-                    win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
+                    win_theme::draw_button_item(d, &title, kind);
                 }
                 1
             }

@@ -272,6 +272,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 if !btn.is_null() {
                     let style = GetWindowLongPtrW(btn, GWL_STYLE);
                     SetWindowLongPtrW(btn, GWL_STYLE, (style & !0xf) | BS_OWNERDRAW as isize);
+                    win_theme::attach_interactive_button(btn as HWND);
                 }
             }
             SendDlgItemMessageW(window, NAME, 0x00c5, MAX_NAME_UNITS, 0);
@@ -320,7 +321,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 } else {
                     ButtonKind::Secondary
                 };
-                win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
+                win_theme::draw_button_item(d, &title, kind);
                 return 1;
             }
             0x0111 => {}
