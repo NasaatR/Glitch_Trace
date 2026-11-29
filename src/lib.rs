@@ -9,6 +9,8 @@ pub mod presets;
 
 #[cfg(target_os = "windows")]
 pub mod win_text;
+#[cfg(target_os = "windows")]
+mod win_theme;
 
 pub mod controls;
 pub mod preset_library;

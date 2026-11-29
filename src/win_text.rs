@@ -276,21 +276,90 @@ struct DialogState {
     align: usize,
     family: String,
     template: bool,
+    bg_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
+    edit_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
+}
+impl Drop for DialogState {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.bg_brush.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.bg_brush);
+            }
+            if !self.edit_brush.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.edit_brush);
+            }
+        }
+    }
 }
 unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isize) -> isize {
+    use crate::win_theme::{self, BG, ButtonKind, EDIT, TEXT_PRIMARY, TEXT_SECONDARY, color};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{HDC, SetBkColor, SetTextColor as GdiSetTextColor},
+        UI::{
+            Controls::DRAWITEMSTRUCT,
+            WindowsAndMessaging::{
+                BS_OWNERDRAW, GWL_STYLE, GetDlgItem, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+                WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+            },
+        },
+    };
     // No AE callbacks are made from this window procedure.
     match catch_unwind(AssertUnwindSafe(|| unsafe {
         if message == 0x0110 {
             SetWindowLongPtrW(window, -21, l);
+            win_theme::apply_dark_chrome(window as HWND);
+            for id in [1, 2] {
+                let btn = GetDlgItem(window as HWND, id);
+                if !btn.is_null() {
+                    let style = GetWindowLongPtrW(btn.cast(), GWL_STYLE);
+                    SetWindowLongPtrW(
+                        btn.cast(),
+                        GWL_STYLE,
+                        (style & !0xf) | BS_OWNERDRAW as isize,
+                    );
+                }
+            }
             let state = &*(l as *const DialogState);
             SendDlgItemMessageW(window, 100, 0x00c5, 4096, 0); // EM_SETLIMITTEXT
             SetDlgItemTextW(window, 100, state.initial.as_ptr());
             return 1;
         }
+        let pointer = GetWindowLongPtrW(window, -21) as *mut DialogState;
+        if !pointer.is_null() {
+            match message {
+                WM_CTLCOLORDLG => return (*pointer).bg_brush as isize,
+                WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                    let dc = w as HDC;
+                    GdiSetTextColor(dc, color(TEXT_SECONDARY));
+                    SetBkColor(dc, color(BG));
+                    return (*pointer).bg_brush as isize;
+                }
+                WM_CTLCOLOREDIT => {
+                    let dc = w as HDC;
+                    GdiSetTextColor(dc, color(TEXT_PRIMARY));
+                    SetBkColor(dc, color(EDIT));
+                    return (*pointer).edit_brush as isize;
+                }
+                WM_DRAWITEM => {
+                    let d = &*(l as *const DRAWITEMSTRUCT);
+                    let mut buf = [0u16; 64];
+                    let n = GetDlgItemTextW(window, d.CtlID as i32, buf.as_mut_ptr(), 64);
+                    let title = String::from_utf16_lossy(&buf[..n as usize]);
+                    let kind = if d.CtlID == 1 {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    };
+                    win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
+                    return 1;
+                }
+                _ => {}
+            }
+        }
         if message == 0x0111 {
             let id = w & 0xffff;
             if id == 1 {
-                let pointer = GetWindowLongPtrW(window, -21) as *mut DialogState;
                 if !pointer.is_null() {
                     let mut buffer = [0u16; 4097];
                     let n = GetDlgItemTextW(window, 100, buffer.as_mut_ptr(), buffer.len() as i32)
@@ -487,6 +556,16 @@ fn edit_inner(
         align,
         family: family.into(),
         template,
+        bg_brush: unsafe {
+            windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(crate::win_theme::color(
+                crate::win_theme::BG,
+            ))
+        },
+        edit_brush: unsafe {
+            windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(crate::win_theme::color(
+                crate::win_theme::EDIT,
+            ))
+        },
     };
     let owner = if owner.is_null() {
         unsafe { GetActiveWindow() }
@@ -505,6 +584,6 @@ fn edit_inner(
     if result == -1 {
         Err(error("Open custom text editor"))
     } else {
-        Ok(state.result)
+        Ok(state.result.take())
     }
 }

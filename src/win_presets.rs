@@ -3,10 +3,25 @@ use crate::{
     clipboard,
     preset_library::{self, Editor, FACTORY_NAME, MAX_NAME_UNITS, Store},
     presets::{self, Preset},
+    win_theme::{
+        self, BG, ButtonKind, EDIT, ERROR_TEXT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, color,
+        wide,
+    },
 };
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, HDC, SetBkColor, SetTextColor},
+    UI::{
+        Controls::DRAWITEMSTRUCT,
+        WindowsAndMessaging::{
+            BS_OWNERDRAW, GWL_STYLE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
+            WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM,
+        },
+    },
 };
 type H = *mut c_void;
 const BUILTIN_COUNT: usize = 1 + crate::text_looks::NAMES.len();
@@ -32,13 +47,11 @@ unsafe extern "system" {
     fn GetDlgItem(window: H, id: i32) -> H;
     fn EnableWindow(window: H, enabled: i32) -> i32;
     fn GetFocus() -> H;
+    fn InvalidateRect(window: H, rect: *const c_void, erase: i32) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLastError() -> u32;
-}
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 fn text(window: H, id: i32, value: &str) {
     unsafe {
@@ -56,7 +69,22 @@ struct State {
     result: Option<Preset>,
     error: Option<String>,
     status: String,
+    status_is_error: bool,
     initial_selected: Option<String>,
+    bg_brush: HBRUSH,
+    edit_brush: HBRUSH,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.bg_brush.is_null() {
+                DeleteObject(self.bg_brush);
+            }
+            if !self.edit_brush.is_null() {
+                DeleteObject(self.edit_brush);
+            }
+        }
+    }
 }
 impl State {
     fn selected_id(&self, window: H) -> Option<String> {
@@ -218,6 +246,7 @@ impl State {
             }
             _ => return Ok(()),
         };
+        self.status_is_error = false;
         self.refresh(window, next.as_deref());
         Ok(())
     }
@@ -226,6 +255,25 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
     unsafe {
         if message == 0x0110 {
             SetWindowLongPtrW(window, -21, l);
+            win_theme::apply_dark_chrome(window as HWND);
+            for id in [
+                1,
+                2,
+                SAVE as i32,
+                UPDATE as i32,
+                RENAME as i32,
+                DUPLICATE as i32,
+                DELETE as i32,
+                UNDO as i32,
+                COPY as i32,
+                IMPORT as i32,
+            ] {
+                let btn = GetDlgItem(window, id);
+                if !btn.is_null() {
+                    let style = GetWindowLongPtrW(btn, GWL_STYLE);
+                    SetWindowLongPtrW(btn, GWL_STYLE, (style & !0xf) | BS_OWNERDRAW as isize);
+                }
+            }
             SendDlgItemMessageW(window, NAME, 0x00c5, MAX_NAME_UNITS, 0);
             let state = &*(l as *const State);
             state.refresh(window, state.initial_selected.as_deref());
@@ -235,18 +283,54 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             EndDialog(window, 0);
             return 1;
         }
-        if message != 0x0111 {
+        let ptr = GetWindowLongPtrW(window, -21) as *mut State;
+        if ptr.is_null() {
             return 0;
+        }
+        match message {
+            WM_CTLCOLORDLG => return (*ptr).bg_brush as isize,
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                let dc = w as HDC;
+                let ctrl = l as H;
+                let is_status = ctrl == GetDlgItem(window, STATUS);
+                let text_color = if is_status && (*ptr).status_is_error {
+                    ERROR_TEXT
+                } else if is_status {
+                    TEXT_MUTED
+                } else {
+                    TEXT_SECONDARY
+                };
+                SetTextColor(dc, color(text_color));
+                SetBkColor(dc, color(BG));
+                return (*ptr).bg_brush as isize;
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                let dc = w as HDC;
+                SetTextColor(dc, color(TEXT_PRIMARY));
+                SetBkColor(dc, color(EDIT));
+                return (*ptr).edit_brush as isize;
+            }
+            WM_DRAWITEM => {
+                let d = &*(l as *const DRAWITEMSTRUCT);
+                let mut buf = [0u16; 128];
+                let n = GetDlgItemTextW(window, d.CtlID as i32, buf.as_mut_ptr(), 128);
+                let title = String::from_utf16_lossy(&buf[..n as usize]);
+                let kind = if d.CtlID == 1 {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
+                return 1;
+            }
+            0x0111 => {}
+            _ => return 0,
         }
         let id = w & 0xffff;
         let notification = (w >> 16) & 0xffff;
         // SetDlgItemText synchronously sends edit notifications. Ignore these before
         // borrowing State so a nested window message cannot alias an active action.
         if id != 1 && id != 2 && id != LIST as usize && !(SAVE..=IMPORT).contains(&id) {
-            return 0;
-        }
-        let ptr = GetWindowLongPtrW(window, -21) as *mut State;
-        if ptr.is_null() {
             return 0;
         }
         let state = &mut *ptr;
@@ -263,7 +347,9 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             if id == 1 && GetFocus() == GetDlgItem(window, NAME) {
                 if let Err(e) = state.action(window, SAVE) {
                     state.status = e;
+                    state.status_is_error = true;
                     text(window, STATUS, &state.status);
+                    InvalidateRect(GetDlgItem(window, STATUS), std::ptr::null(), 1);
                 }
                 return 1;
             }
@@ -277,7 +363,9 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 }
                 Err(e) => {
                     state.status = e;
+                    state.status_is_error = true;
                     text(window, STATUS, &state.status);
+                    InvalidateRect(GetDlgItem(window, STATUS), std::ptr::null(), 1);
                 }
             }
             return 1;
@@ -285,7 +373,9 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
         if (SAVE..=IMPORT).contains(&id) {
             if let Err(e) = state.action(window, id) {
                 state.status = e;
+                state.status_is_error = true;
                 text(window, STATUS, &state.status);
+                InvalidateRect(GetDlgItem(window, STATUS), std::ptr::null(), 1);
             }
             return 1;
         }
@@ -329,7 +419,10 @@ pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
         result: None,
         error: None,
         status,
+        status_is_error: false,
         initial_selected,
+        bg_brush: unsafe { CreateSolidBrush(color(BG)) },
+        edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
     };
     let template = dialog_template::presets();
     let result = unsafe {
@@ -346,8 +439,8 @@ pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
             GetLastError()
         }));
     }
-    if let Some(error) = state.error {
+    if let Some(error) = state.error.take() {
         return Err(error);
     }
-    Ok(state.result)
+    Ok(state.result.take())
 }

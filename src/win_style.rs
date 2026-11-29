@@ -1,33 +1,31 @@
 //! Native modal Style Studio. Host mutations happen only after Apply returns.
 use crate::{
-    controls::Value,
+    controls::{self, Value},
     core::{self, Box2},
     label_cache::LabelCache,
     presets::{LabelContent, Preset},
     style_editor::{self as model, Field, Kind},
+    win_theme::{
+        self, BG, ButtonKind, EDIT, EDIT_BORDER, ERROR_BG, ERROR_BORDER, ERROR_TEXT, PANEL,
+        PANEL_BORDER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIEWPORT_BORDER, color, wide,
+    },
 };
 use std::{
     cell::RefCell,
-    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::{Dwm::*, Gdi::*},
+    Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{Controls::Dialogs::*, Controls::*, WindowsAndMessaging::*},
+    UI::{
+        Controls::Dialogs::*, Controls::*, Input::KeyboardAndMouse::EnableWindow,
+        WindowsAndMessaging::*,
+    },
 };
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-fn color(v: u32) -> u32 {
-    ((v & 255) << 16) | (v & 0xff00) | (v >> 16)
-}
-const BG: u32 = 0x17191d;
-const PANEL: u32 = 0x22262d;
-const EDIT: u32 = 0x2c323b;
 struct Binding {
     field: Field,
+    label_id: i32,
     id: i32,
     edit: i32,
 }
@@ -40,10 +38,13 @@ struct State {
     cache: LabelCache,
     pixels: Vec<u8>,
     status: String,
+    status_is_error: bool,
     sync: bool,
     brush: HBRUSH,
     panel: HBRUSH,
     edit: HBRUSH,
+    title_font: HFONT,
+    caption_font: HFONT,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -51,6 +52,12 @@ impl Drop for State {
             DeleteObject(self.brush);
             DeleteObject(self.panel);
             DeleteObject(self.edit);
+            if !self.title_font.is_null() {
+                DeleteObject(self.title_font);
+            }
+            if !self.caption_font.is_null() {
+                DeleteObject(self.caption_font);
+            }
         }
     }
 }
@@ -109,6 +116,25 @@ fn number(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
+unsafe fn sync_enabled(w: HWND, s: &State) {
+    unsafe {
+        for b in &s.bindings {
+            let on = i32::from(controls::enabled(&s.draft, b.field.id));
+            for id in [b.label_id, b.id] {
+                let h = GetDlgItem(w, id);
+                if !h.is_null() {
+                    EnableWindow(h, on);
+                }
+            }
+            if matches!(b.field.kind, Kind::Number(..)) {
+                let h = GetDlgItem(w, b.edit);
+                if !h.is_null() {
+                    EnableWindow(h, on);
+                }
+            }
+        }
+    }
+}
 unsafe fn build(w: HWND, s: &mut State) {
     unsafe {
         s.sync = true;
@@ -117,15 +143,16 @@ unsafe fn build(w: HWND, s: &mut State) {
         }
         s.bindings.clear();
         for (i, field) in model::fields(s.page).into_iter().enumerate() {
-            let y = 94 + i as i32 * 34;
+            let y = 116 + i as i32 * 33;
+            let label_id = 1000 + i as i32;
             let id = 300 + i as i32;
             let edit = 400 + i as i32;
             s.children.push(child(
                 w,
                 "STATIC",
                 field.label,
-                1000 + i as i32,
-                [582, y + 4, 152, 23],
+                label_id,
+                [582, y + 4, 148, 22],
                 0,
             ));
             let v = model::get(&s.draft, field.id);
@@ -136,7 +163,7 @@ unsafe fn build(w: HWND, s: &mut State) {
                         "BUTTON",
                         "",
                         id,
-                        [744, y + 2, 210, 24],
+                        [738, y + 2, 218, 24],
                         WS_TABSTOP | BS_AUTOCHECKBOX as u32,
                     );
                     SendMessageW(
@@ -170,7 +197,7 @@ unsafe fn build(w: HWND, s: &mut State) {
                         "msctls_trackbar32",
                         "",
                         id,
-                        [736, y, 140, 26],
+                        [736, y, 142, 25],
                         WS_TABSTOP | TBS_NOTICKS,
                     );
                     SendMessageW(h, TBM_SETRANGEMIN, 0, 0);
@@ -189,7 +216,7 @@ unsafe fn build(w: HWND, s: &mut State) {
                         "EDIT",
                         "",
                         edit,
-                        [888, y + 1, 70, 24],
+                        [886, y + 1, 72, 23],
                         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
                     ));
                     if let Value::Number(v) = v {
@@ -207,13 +234,19 @@ unsafe fn build(w: HWND, s: &mut State) {
                         "BUTTON",
                         &label,
                         id,
-                        [736, y, 222, 26],
+                        [736, y, 222, 25],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
                     ));
                 }
             }
-            s.bindings.push(Binding { field, id, edit });
+            s.bindings.push(Binding {
+                field,
+                label_id,
+                id,
+                edit,
+            });
         }
+        sync_enabled(w, s);
         s.sync = false;
         InvalidateRect(w, std::ptr::null(), 0);
     }
@@ -315,48 +348,66 @@ unsafe fn schedule(w: HWND) {
         SetTimer(w, 22, 60, None);
     }
 }
-unsafe fn rounded(dc: HDC, r: RECT, fill: u32) {
-    unsafe {
-        let brush = CreateSolidBrush(color(fill));
-        let oldb = SelectObject(dc, brush);
-        let oldp = SelectObject(dc, GetStockObject(NULL_PEN));
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, 12, 12);
-        SelectObject(dc, oldb);
-        SelectObject(dc, oldp);
-        DeleteObject(brush);
-    }
-}
-unsafe fn label(dc: HDC, mut r: RECT, s: &str, c: u32, flags: u32) {
-    unsafe {
-        SetTextColor(dc, color(c));
-        SetBkMode(dc, TRANSPARENT as i32);
-        let mut b = wide(s);
-        DrawTextW(
-            dc,
-            b.as_mut_ptr(),
-            b.len() as i32 - 1,
-            &mut r,
-            flags | DT_NOPREFIX,
-        );
-    }
-}
 unsafe fn paint(w: HWND, s: &State, dc: HDC) {
     unsafe {
         let mut all = RECT::default();
         GetClientRect(w, &mut all);
         FillRect(dc, &all, s.brush);
-        let old_font = SelectObject(dc, SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ);
-        label(
+        let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ;
+        let title_font = if s.title_font.is_null() {
+            base_font
+        } else {
+            s.title_font as HGDIOBJ
+        };
+        let caption_font = if s.caption_font.is_null() {
+            base_font
+        } else {
+            s.caption_font as HGDIOBJ
+        };
+        let old_font = SelectObject(dc, title_font);
+        win_theme::draw_text(
             dc,
-            rect(w, 26, 16, 520, 24),
+            rect(w, 26, 12, 460, 28),
             "GlitchTrace  /  Style Studio",
-            0xeeeeee,
+            TEXT_PRIMARY,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        rounded(dc, rect(w, 566, 82, 410, 440), PANEL);
-        rounded(dc, rect(w, 24, 94, 526, 350), PANEL);
+        SelectObject(dc, caption_font);
+        win_theme::draw_text(
+            dc,
+            rect(w, 660, 16, 314, 20),
+            "Enter Apply  ·  Esc Cancel",
+            TEXT_MUTED,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        win_theme::rounded_rect(
+            dc,
+            rect(w, 566, 86, 410, 444),
+            12,
+            PANEL,
+            Some(PANEL_BORDER),
+        );
+        win_theme::rounded_rect(dc, rect(w, 24, 86, 526, 360), 12, PANEL, Some(PANEL_BORDER));
+        let section = format!(
+            "{}  ·  {} controls",
+            model::PAGES[s.page].to_uppercase(),
+            s.bindings.len()
+        );
+        win_theme::draw_text(
+            dc,
+            rect(w, 582, 92, 378, 16),
+            &section,
+            TEXT_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let divider = rect(w, 580, 110, 382, 1);
+        let div_brush = CreateSolidBrush(color(PANEL_BORDER));
+        FillRect(dc, &divider, div_brush);
+        DeleteObject(div_brush);
+        let frame = rect(w, 30, 94, 514, 323);
+        win_theme::rounded_rect(dc, frame, 6, BG, Some(VIEWPORT_BORDER));
         if !s.pixels.is_empty() {
-            let r = rect(w, 30, 104, 514, 321);
+            let r = rect(w, 31, 95, 512, 321);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -386,13 +437,14 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
                 SRCCOPY,
             );
         }
-        label(
+        win_theme::draw_text(
             dc,
-            rect(w, 30, 426, 500, 18),
-            "SAMPLE PREVIEW  ·  changes apply to the effect after Apply",
-            0x99a3ad,
-            DT_SINGLELINE,
+            rect(w, 32, 424, 510, 16),
+            "SAMPLE PREVIEW  ·  live core render  ·  commits only on Apply",
+            TEXT_MUTED,
+            DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+        SelectObject(dc, base_font);
         let using_system = crate::typography::system_labels(
             &s.draft.settings.typography,
             s.draft.label_content.index(),
@@ -412,25 +464,31 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         } else {
             "Font: Built-in Pixel 5×7  ·  choose a font for system lettering".into()
         };
-        label(
+        win_theme::draw_text(
             dc,
-            rect(w, 30, 452, 510, 20),
+            rect(w, 28, 454, 520, 20),
             &font_line,
-            0xc9d1da,
+            TEXT_SECONDARY,
             DT_SINGLELINE | DT_END_ELLIPSIS,
         );
-        label(
-            dc,
-            rect(w, 28, 532, 740, 36),
-            &s.status,
-            0xc5cdd6,
-            DT_WORDBREAK,
-        );
-        label(
+        let status_rect = rect(w, 24, 532, 526, 46);
+        if s.status_is_error {
+            win_theme::rounded_rect(dc, status_rect, 8, ERROR_BG, Some(ERROR_BORDER));
+            let mut inner = status_rect;
+            InflateRect(&mut inner, -10, -6);
+            win_theme::draw_text(dc, inner, &s.status, ERROR_TEXT, DT_WORDBREAK);
+        } else {
+            let mut inner = status_rect;
+            inner.left += 4;
+            inner.top += 4;
+            win_theme::draw_text(dc, inner, &s.status, TEXT_MUTED, DT_WORDBREAK);
+        }
+        SelectObject(dc, caption_font);
+        win_theme::draw_text(
             dc,
             rect(w, 28, 590, 350, 18),
             "Made by Nasaat",
-            0x7f8b98,
+            TEXT_MUTED,
             DT_SINGLELINE,
         );
         if !old_font.is_null() {
@@ -487,43 +545,34 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 dwICC: ICC_BAR_CLASSES,
             };
             InitCommonControlsEx(&controls);
-            let dark = 1i32;
-            DwmSetWindowAttribute(
-                w,
-                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                (&dark as *const i32).cast(),
-                4,
-            );
-            let round = DWMWCP_ROUND;
-            DwmSetWindowAttribute(
-                w,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                (&round as *const _ as *const c_void).cast(),
-                4,
-            );
+            win_theme::apply_dark_chrome(w);
+            let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HFONT;
+            s.title_font = win_theme::derive_font(base_font, 4, FW_SEMIBOLD as i32);
+            s.caption_font = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
             for (i, page) in model::PAGES.iter().enumerate() {
                 child(
                     w,
                     "BUTTON",
                     page,
                     100 + i as i32,
-                    [26 + i as i32 * 88, 50, 82, 28],
+                    [24 + i as i32 * 88, 48, 82, 28],
                     WS_TABSTOP | BS_OWNERDRAW as u32,
                 );
             }
             for (id, title, r) in [
-                (10, "Choose Font…", [28, 480, 154, 30]),
-                (11, "Edit Text…", [192, 480, 154, 30]),
-                (12, "Edit Template…", [356, 480, 188, 30]),
-                (13, "Reset Look", [582, 566, 122, 30]),
-                (1, "Apply", [786, 566, 84, 30]),
-                (2, "Cancel", [880, 566, 84, 30]),
+                (10, "Choose Font…", [24, 482, 168, 30]),
+                (11, "Edit Text…", [202, 482, 168, 30]),
+                (12, "Edit Template…", [380, 482, 170, 30]),
+                (13, "Reset Look", [566, 550, 122, 32]),
+                (1, "Apply", [796, 550, 86, 32]),
+                (2, "Cancel", [890, 550, 86, 32]),
             ] {
                 child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
             }
             build(w, &mut s);
             if let Err(e) = preview(&mut s) {
                 s.status = e;
+                s.status_is_error = true;
             }
             return 1;
         }
@@ -595,6 +644,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         Ok(None) => {}
                         Err(e) => {
                             s.status = e;
+                            s.status_is_error = true;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
                     }
@@ -618,10 +668,16 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                 text(w, id, &format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
                                 schedule(w);
                             }
-                            Err(e) => s.status = e,
+                            Err(e) => {
+                                s.status = e;
+                                s.status_is_error = true;
+                            }
                         },
                         Ok(None) => {}
-                        Err(e) => s.status = e,
+                        Err(e) => {
+                            s.status = e;
+                            s.status_is_error = true;
+                        }
                     }
                     InvalidateRect(w, std::ptr::null(), 0);
                 }
@@ -640,57 +696,68 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_CTLCOLORDLG => s.brush as isize,
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = wp as HDC;
-                SetTextColor(dc, color(0xdbe1e7));
+                SetTextColor(dc, color(TEXT_SECONDARY));
                 SetBkColor(dc, color(PANEL));
                 s.panel as isize
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 let dc = wp as HDC;
-                SetTextColor(dc, color(0xe7edf4));
+                SetTextColor(dc, color(TEXT_PRIMARY));
                 SetBkColor(dc, color(EDIT));
                 s.edit as isize
             }
             WM_DRAWITEM => {
                 let d = &*(lp as *const DRAWITEMSTRUCT);
-                let selected = (100..106).contains(&d.CtlID) && d.CtlID as usize - 100 == s.page;
-                let fill = if d.itemState & ODS_SELECTED != 0 {
-                    0x4a5c69
-                } else if selected || d.CtlID == 1 {
-                    0x365b70
-                } else {
-                    EDIT
-                };
-                rounded(d.hDC, d.rcItem, fill);
+                let mut buf = [0u16; 128];
+                let n = GetDlgItemTextW(w, d.CtlID as i32, buf.as_mut_ptr(), 128);
+                let title = String::from_utf16_lossy(&buf[..n as usize]);
                 if let Some(b) = s
                     .bindings
                     .iter()
                     .find(|b| b.id == d.CtlID as i32 && matches!(b.field.kind, Kind::Color))
                     && let Value::Color(c) = model::get(&s.draft, b.field.id)
                 {
-                    let mut r = d.rcItem;
-                    r.left += 8;
-                    r.right = r.left + 16;
-                    r.top += 5;
-                    r.bottom -= 5;
-                    rounded(
+                    let disabled = d.itemState & ODS_DISABLED != 0;
+                    let pressed = d.itemState & ODS_SELECTED != 0;
+                    let fill = if disabled {
+                        win_theme::BUTTON_DISABLED
+                    } else if pressed {
+                        win_theme::BUTTON_PRESSED
+                    } else {
+                        EDIT
+                    };
+                    let border = if disabled { PANEL_BORDER } else { EDIT_BORDER };
+                    win_theme::rounded_rect(d.hDC, d.rcItem, 8, fill, Some(border));
+                    let mut sw = d.rcItem;
+                    sw.left += 8;
+                    sw.right = sw.left + 24;
+                    sw.top += 5;
+                    sw.bottom -= 5;
+                    let rgb = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
+                    win_theme::rounded_rect(d.hDC, sw, 4, rgb, Some(0x6b7788));
+                    let mut text_rect = d.rcItem;
+                    text_rect.left = sw.right + 6;
+                    win_theme::draw_text(
                         d.hDC,
-                        r,
-                        (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]),
+                        text_rect,
+                        &title,
+                        if disabled { TEXT_MUTED } else { TEXT_PRIMARY },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
-                }
-                let mut b = [0u16; 128];
-                let n = GetDlgItemTextW(w, d.CtlID as i32, b.as_mut_ptr(), 128);
-                label(
-                    d.hDC,
-                    d.rcItem,
-                    &String::from_utf16_lossy(&b[..n as usize]),
-                    0xe8eef5,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                if d.itemState & ODS_FOCUS != 0 {
-                    let mut r = d.rcItem;
-                    InflateRect(&mut r, -3, -3);
-                    DrawFocusRect(d.hDC, &r);
+                    if d.itemState & ODS_FOCUS != 0 && !disabled {
+                        win_theme::draw_focus_ring(d.hDC, d.rcItem, 8);
+                    }
+                } else {
+                    let kind = if (100..106).contains(&d.CtlID) {
+                        ButtonKind::Tab {
+                            active: d.CtlID as usize - 100 == s.page,
+                        }
+                    } else if d.CtlID == 1 {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    };
+                    win_theme::draw_button(d.hDC, d.rcItem, &title, kind, d.itemState);
                 }
                 1
             }
@@ -720,7 +787,16 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             }
             WM_TIMER if wp == 22 => {
                 KillTimer(w, 22);
-                s.status=match preview(&mut s){Ok(())=>"Sample preview. Apply updates only changed settings; Cancel leaves the effect unchanged.".into(),Err(e)=>e};
+                match preview(&mut s) {
+                    Ok(()) => {
+                        s.status = "Sample preview updated. Apply commits only changed controls; Cancel leaves the effect untouched.".into();
+                        s.status_is_error = false;
+                    }
+                    Err(e) => {
+                        s.status = e;
+                        s.status_is_error = true;
+                    }
+                }
                 InvalidateRect(w, std::ptr::null(), 0);
                 1
             }
@@ -745,6 +821,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                         Err(e) => {
                             s.status = e;
+                            s.status_is_error = true;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
                     };
@@ -772,6 +849,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                         Err(e) => {
                             s.status = e;
+                            s.status_is_error = true;
                             InvalidateRect(w, std::ptr::null(), 0);
                         }
                     }
@@ -849,12 +927,14 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                     ((v.clamp(lo, hi) - lo) / step).round() as isize,
                                 );
                             }
+                            sync_enabled(w, &s);
                             schedule(w);
                         }
                     }
                 }
                 if let Some(e) = error {
                     s.status = e;
+                    s.status_is_error = true;
                     InvalidateRect(w, std::ptr::null(), 0);
                 }
                 1
@@ -876,10 +956,13 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         status:
             "Choose a page, drag a slider or enter an exact value. Preview uses a sample scene."
                 .into(),
+        status_is_error: false,
         sync: false,
         brush: unsafe { CreateSolidBrush(color(BG)) },
         panel: unsafe { CreateSolidBrush(color(PANEL)) },
         edit: unsafe { CreateSolidBrush(color(EDIT)) },
+        title_font: std::ptr::null_mut(),
+        caption_font: std::ptr::null_mut(),
     });
     let t = model::dialog_template();
     let result = unsafe {
