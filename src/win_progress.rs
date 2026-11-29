@@ -1,11 +1,13 @@
 //! Main-thread cancelable progress window for one tracking pass.
 use crate::win_theme::{self, ACCENT, BG, ButtonKind, EDIT, TEXT_PRIMARY, color, wide};
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteObject, HBRUSH, HDC, SetBkColor, SetTextColor, UpdateWindow,
@@ -97,10 +99,20 @@ unsafe extern "system" fn proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
     }))
     .unwrap_or(0)
 }
+const PROGRESS_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
+
+fn should_refresh_progress(done: usize, total: usize, last: Option<Instant>, now: Instant) -> bool {
+    done == 0
+        || done >= total
+        || last.is_none_or(|prev| now.saturating_duration_since(prev) >= PROGRESS_REFRESH_INTERVAL)
+}
+
 pub(crate) struct Progress {
     window: HWND,
     owner: HWND,
     enabled: bool,
+    last_refresh: Cell<Option<Instant>>,
+    last_pos: Cell<usize>,
     pub cancel: Arc<AtomicBool>,
     _data: Box<DialogData>,
     _template: Vec<u32>,
@@ -188,6 +200,8 @@ impl Progress {
                 window: w,
                 owner,
                 enabled,
+                last_refresh: Cell::new(None),
+                last_pos: Cell::new(usize::MAX),
                 cancel,
                 _data: data,
                 _template: template,
@@ -212,19 +226,21 @@ impl Progress {
         !self.cancel.load(Ordering::Relaxed)
     }
     pub fn update(&self, done: usize, total: usize, tracks: usize) -> bool {
-        unsafe {
-            let pct = done.saturating_mul(100) / total.max(1);
-            let t = format!(
-                "Analyzing frame {done} / {total} ({pct}%)   ·   {tracks} tracks\r\nCancel stops analysis without changing your project."
-            );
-            SetDlgItemTextW(self.window, 100, wide(&t).as_ptr());
-            SendDlgItemMessageW(
-                self.window,
-                101,
-                PBM_SETPOS,
-                done.saturating_mul(10000) / total.max(1),
-                0,
-            );
+        let now = Instant::now();
+        if should_refresh_progress(done, total, self.last_refresh.get(), now) {
+            self.last_refresh.set(Some(now));
+            unsafe {
+                let pct = done.saturating_mul(100) / total.max(1);
+                let t = format!(
+                    "Analyzing frame {done} / {total} ({pct}%)   ·   {tracks} tracks\r\nCancel stops analysis without changing your project."
+                );
+                SetDlgItemTextW(self.window, 100, wide(&t).as_ptr());
+                let pos = done.saturating_mul(10000) / total.max(1);
+                if pos != self.last_pos.get() {
+                    self.last_pos.set(pos);
+                    SendDlgItemMessageW(self.window, 101, PBM_SETPOS, pos, 0);
+                }
+            }
         }
         self.pump()
     }
@@ -254,5 +270,30 @@ impl Drop for Progress {
                 SetActiveWindow(self.owner);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_refresh_throttles_mid_range_and_always_shows_endpoints() {
+        let t0 = Instant::now();
+        assert!(should_refresh_progress(0, 100, None, t0));
+        assert!(should_refresh_progress(0, 100, Some(t0), t0));
+        assert!(!should_refresh_progress(
+            5,
+            100,
+            Some(t0),
+            t0 + Duration::from_millis(10)
+        ));
+        assert!(should_refresh_progress(
+            5,
+            100,
+            Some(t0),
+            t0 + PROGRESS_REFRESH_INTERVAL
+        ));
+        assert!(should_refresh_progress(100, 100, Some(t0), t0));
     }
 }

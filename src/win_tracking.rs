@@ -487,38 +487,63 @@ fn copy_pixels(
     if w.data.is_null() || (w.rowbytes as i64).unsigned_abs() < width as u64 * size {
         return Err("Invalid upstream frame stride/data".into());
     }
-    for y in top..bottom {
-        if y % 32 == 0 && !keep() {
-            return Err("Cancelled".into());
-        }
-        let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
-        for x in l..right {
-            pixels[y * width + x] = unsafe {
-                match kind {
-                    aegp::WorldType::U8 => {
-                        let p = std::ptr::read_unaligned(row.cast::<sys::PF_Pixel8>().add(x));
-                        [
-                            p.red as f32 / 255.,
-                            p.green as f32 / 255.,
-                            p.blue as f32 / 255.,
-                            p.alpha as f32 / 255.,
-                        ]
-                    }
-                    aegp::WorldType::U15 => {
-                        let p = std::ptr::read_unaligned(row.cast::<sys::PF_Pixel16>().add(x));
-                        [
-                            p.red as f32 / 32768.,
-                            p.green as f32 / 32768.,
-                            p.blue as f32 / 32768.,
-                            p.alpha as f32 / 32768.,
-                        ]
-                    }
-                    _ => {
-                        let p = std::ptr::read_unaligned(row.cast::<sys::PF_PixelFloat>().add(x));
-                        [p.red, p.green, p.blue, p.alpha]
-                    }
+    match kind {
+        aegp::WorldType::U8 => {
+            const INV_255: f32 = 1.0 / 255.0;
+            for y in top..bottom {
+                if y % 32 == 0 && !keep() {
+                    return Err("Cancelled".into());
                 }
-            };
+                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let dst = &mut pixels[y * width + l..y * width + right];
+                for (i, out) in dst.iter_mut().enumerate() {
+                    let p = unsafe {
+                        std::ptr::read_unaligned(row.cast::<sys::PF_Pixel8>().add(l + i))
+                    };
+                    *out = [
+                        p.red as f32 * INV_255,
+                        p.green as f32 * INV_255,
+                        p.blue as f32 * INV_255,
+                        p.alpha as f32 * INV_255,
+                    ];
+                }
+            }
+        }
+        aegp::WorldType::U15 => {
+            const INV_32768: f32 = 1.0 / 32768.0;
+            for y in top..bottom {
+                if y % 32 == 0 && !keep() {
+                    return Err("Cancelled".into());
+                }
+                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let dst = &mut pixels[y * width + l..y * width + right];
+                for (i, out) in dst.iter_mut().enumerate() {
+                    let p = unsafe {
+                        std::ptr::read_unaligned(row.cast::<sys::PF_Pixel16>().add(l + i))
+                    };
+                    *out = [
+                        p.red as f32 * INV_32768,
+                        p.green as f32 * INV_32768,
+                        p.blue as f32 * INV_32768,
+                        p.alpha as f32 * INV_32768,
+                    ];
+                }
+            }
+        }
+        _ => {
+            for y in top..bottom {
+                if y % 32 == 0 && !keep() {
+                    return Err("Cancelled".into());
+                }
+                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let dst = &mut pixels[y * width + l..y * width + right];
+                for (i, out) in dst.iter_mut().enumerate() {
+                    let p = unsafe {
+                        std::ptr::read_unaligned(row.cast::<sys::PF_PixelFloat>().add(l + i))
+                    };
+                    *out = [p.red, p.green, p.blue, p.alpha];
+                }
+            }
         }
     }
     Ok(())

@@ -19,7 +19,9 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::Dialogs::*, Controls::*, Input::KeyboardAndMouse::EnableWindow,
+        Controls::Dialogs::*,
+        Controls::*,
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
         WindowsAndMessaging::*,
     },
 };
@@ -36,6 +38,7 @@ struct State {
     children: Vec<HWND>,
     bindings: Vec<Binding>,
     cache: LabelCache,
+    preview_bg: Vec<[f32; 4]>,
     pixels: Vec<u8>,
     status: String,
     status_is_error: bool,
@@ -45,6 +48,19 @@ struct State {
     edit: HBRUSH,
     title_font: HFONT,
     caption_font: HFONT,
+}
+fn make_preview_bg() -> Vec<[f32; 4]> {
+    let mut bg = vec![[0.035, 0.045, 0.055, 1.]; 640 * 400];
+    for y in 0..400 {
+        if y % 40 == 0 {
+            bg[y * 640..(y + 1) * 640].fill([0.055, 0.065, 0.075, 1.]);
+        } else {
+            for x in (0..640).step_by(40) {
+                bg[y * 640 + x] = [0.055, 0.065, 0.075, 1.];
+            }
+        }
+    }
+    bg
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -68,15 +84,18 @@ unsafe fn scale(w: HWND) -> (f32, f32) {
         (r.right as f32 / 1000., r.bottom as f32 / 620.)
     }
 }
+fn scale_rect(sx: f32, sy: f32, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
+    RECT {
+        left: (x as f32 * sx) as i32,
+        top: (y as f32 * sy) as i32,
+        right: ((x + ww) as f32 * sx) as i32,
+        bottom: ((y + hh) as f32 * sy) as i32,
+    }
+}
 unsafe fn rect(w: HWND, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
     unsafe {
         let (a, b) = scale(w);
-        RECT {
-            left: (x as f32 * a) as i32,
-            top: (y as f32 * b) as i32,
-            right: ((x + ww) as f32 * a) as i32,
-            bottom: ((y + hh) as f32 * b) as i32,
-        }
+        scale_rect(a, b, x, y, ww, hh)
     }
 }
 unsafe fn child(w: HWND, class: &str, title: &str, id: i32, r: [i32; 4], style: u32) -> HWND {
@@ -122,13 +141,13 @@ unsafe fn sync_enabled(w: HWND, s: &State) {
             let on = i32::from(controls::enabled(&s.draft, b.field.id));
             for id in [b.label_id, b.id] {
                 let h = GetDlgItem(w, id);
-                if !h.is_null() {
+                if !h.is_null() && IsWindowEnabled(h) != on {
                     EnableWindow(h, on);
                 }
             }
             if matches!(b.field.kind, Kind::Number(..)) {
                 let h = GetDlgItem(w, b.edit);
-                if !h.is_null() {
+                if !h.is_null() && IsWindowEnabled(h) != on {
                     EnableWindow(h, on);
                 }
             }
@@ -327,15 +346,7 @@ fn preview(s: &mut State) -> Result<(), String> {
             settings.dynamic_labels.push(raster);
         }
     }
-    let mut input = vec![[0.035, 0.045, 0.055, 1.]; 640 * 400];
-    for y in 0..400 {
-        for x in 0..640 {
-            if x % 40 == 0 || y % 40 == 0 {
-                input[y * 640 + x] = [0.055, 0.065, 0.075, 1.];
-            }
-        }
-    }
-    let out = core::render_prepared(&input, 640, 400, &settings, &a, || true)
+    let out = core::render_prepared(&s.preview_bg, 640, 400, &settings, &a, || true)
         .map_err(|e| format!("Preview: {e:?}"))?;
     s.pixels.clear();
     s.pixels.reserve(640 * 400 * 4);
@@ -354,6 +365,8 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
     unsafe {
         let mut all = RECT::default();
         GetClientRect(w, &mut all);
+        let (sx, sy) = (all.right as f32 / 1000., all.bottom as f32 / 620.);
+        let sr = |x, y, ww, hh| scale_rect(sx, sy, x, y, ww, hh);
         FillRect(dc, &all, s.brush);
         let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ;
         let title_font = if s.title_font.is_null() {
@@ -369,7 +382,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         let old_font = SelectObject(dc, title_font);
         win_theme::draw_text(
             dc,
-            rect(w, 26, 12, 460, 28),
+            sr(26, 12, 460, 28),
             "GlitchTrace  /  Style Studio",
             TEXT_PRIMARY,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -377,19 +390,13 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         SelectObject(dc, caption_font);
         win_theme::draw_text(
             dc,
-            rect(w, 660, 16, 314, 20),
+            sr(660, 16, 314, 20),
             "Enter Apply  ·  Esc Cancel",
             TEXT_MUTED,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
-        win_theme::rounded_rect(
-            dc,
-            rect(w, 566, 86, 410, 444),
-            12,
-            PANEL,
-            Some(PANEL_BORDER),
-        );
-        win_theme::rounded_rect(dc, rect(w, 24, 86, 526, 360), 12, PANEL, Some(PANEL_BORDER));
+        win_theme::rounded_rect(dc, sr(566, 86, 410, 444), 12, PANEL, Some(PANEL_BORDER));
+        win_theme::rounded_rect(dc, sr(24, 86, 526, 360), 12, PANEL, Some(PANEL_BORDER));
         let section = format!(
             "{}  ·  {} controls",
             model::PAGES[s.page].to_uppercase(),
@@ -397,19 +404,16 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         );
         win_theme::draw_text(
             dc,
-            rect(w, 582, 92, 378, 16),
+            sr(582, 92, 378, 16),
             &section,
             TEXT_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        let divider = rect(w, 580, 110, 382, 1);
-        let div_brush = CreateSolidBrush(color(PANEL_BORDER));
-        FillRect(dc, &divider, div_brush);
-        DeleteObject(div_brush);
-        let frame = rect(w, 30, 94, 514, 323);
+        win_theme::fill_rect(dc, sr(580, 110, 382, 1), PANEL_BORDER);
+        let frame = sr(30, 94, 514, 323);
         win_theme::rounded_rect(dc, frame, 6, BG, Some(VIEWPORT_BORDER));
         if !s.pixels.is_empty() {
-            let r = rect(w, 31, 95, 512, 321);
+            let r = sr(31, 95, 512, 321);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -441,7 +445,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         }
         win_theme::draw_text(
             dc,
-            rect(w, 32, 424, 510, 16),
+            sr(32, 424, 510, 16),
             "SAMPLE PREVIEW  ·  live core render  ·  commits only on Apply",
             TEXT_MUTED,
             DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -468,12 +472,12 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         };
         win_theme::draw_text(
             dc,
-            rect(w, 28, 454, 520, 20),
+            sr(28, 454, 520, 20),
             &font_line,
             TEXT_SECONDARY,
             DT_SINGLELINE | DT_END_ELLIPSIS,
         );
-        let status_rect = rect(w, 24, 532, 526, 46);
+        let status_rect = sr(24, 532, 526, 46);
         if s.status_is_error {
             win_theme::rounded_rect(dc, status_rect, 8, ERROR_BG, Some(ERROR_BORDER));
             let mut inner = status_rect;
@@ -488,7 +492,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         SelectObject(dc, caption_font);
         win_theme::draw_text(
             dc,
-            rect(w, 28, 590, 350, 18),
+            sr(28, 590, 350, 18),
             "Made by Nasaat",
             TEXT_MUTED,
             DT_SINGLELINE,
@@ -693,8 +697,13 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         };
         match m {
             WM_CLOSE => {
+                KillTimer(w, 22);
                 EndDialog(w, 2);
                 1
+            }
+            WM_DESTROY => {
+                KillTimer(w, 22);
+                0
             }
             WM_ERASEBKGND => 1,
             WM_CTLCOLORDLG => s.brush as isize,
@@ -831,8 +840,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 if (100..106).contains(&id) && notify == BN_CLICKED {
-                    s.page = (id - 100) as usize;
-                    build(w, &mut s);
+                    let next_page = (id - 100) as usize;
+                    if next_page != s.page {
+                        s.page = next_page;
+                        build(w, &mut s);
+                    }
                     return 1;
                 }
                 let mut error = None;
@@ -927,6 +939,7 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         children: Vec::new(),
         bindings: Vec::new(),
         cache: LabelCache::default(),
+        preview_bg: make_preview_bg(),
         pixels: Vec::new(),
         status:
             "Choose a page, drag a slider or enter an exact value. Preview uses a sample scene."

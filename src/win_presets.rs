@@ -73,6 +73,7 @@ struct State {
     initial_selected: Option<String>,
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
+    status_hwnd: H,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -151,6 +152,7 @@ impl State {
     }
     fn refresh(&self, window: H, selected: Option<&str>) {
         unsafe {
+            SendDlgItemMessageW(window, LIST, 0x000b, 0, 0); // WM_SETREDRAW = FALSE
             SendDlgItemMessageW(window, LIST, 0x0184, 0, 0);
         }
         let title = wide(FACTORY_NAME);
@@ -175,6 +177,11 @@ impl State {
         }
         unsafe {
             SendDlgItemMessageW(window, LIST, 0x0186, index, 0);
+            SendDlgItemMessageW(window, LIST, 0x000b, 1, 0); // WM_SETREDRAW = TRUE
+            let list = GetDlgItem(window, LIST);
+            if !list.is_null() {
+                InvalidateRect(list, std::ptr::null(), 1);
+            }
         }
         self.selection_changed(window);
     }
@@ -276,7 +283,8 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 }
             }
             SendDlgItemMessageW(window, NAME, 0x00c5, MAX_NAME_UNITS, 0);
-            let state = &*(l as *const State);
+            let state = &mut *(l as *mut State);
+            state.status_hwnd = GetDlgItem(window, STATUS);
             state.refresh(window, state.initial_selected.as_deref());
             return 1;
         }
@@ -293,7 +301,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = w as HDC;
                 let ctrl = l as H;
-                let is_status = ctrl == GetDlgItem(window, STATUS);
+                let is_status = ctrl == (*ptr).status_hwnd;
                 let text_color = if is_status && (*ptr).status_is_error {
                     ERROR_TEXT
                 } else if is_status {
@@ -424,6 +432,7 @@ pub fn manage(current: Preset) -> Result<Option<Preset>, String> {
         initial_selected,
         bg_brush: unsafe { CreateSolidBrush(color(BG)) },
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
+        status_hwnd: std::ptr::null_mut(),
     };
     let template = dialog_template::presets();
     let result = unsafe {

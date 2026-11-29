@@ -2,6 +2,7 @@
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -80,7 +81,23 @@ struct ButtonAnim {
     orig_proc: WNDPROC,
     hovered: bool,
     tracking: bool,
+    timer_active: bool,
+    reduced_motion: bool,
     hover_progress: f32,
+}
+
+static HAND_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn hand_cursor() -> HCURSOR {
+    let cached = HAND_CURSOR.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached as HCURSOR;
+    }
+    let cursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_HAND) };
+    if !cursor.is_null() {
+        HAND_CURSOR.store(cursor as usize, Ordering::Relaxed);
+    }
+    cursor
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -154,6 +171,8 @@ pub unsafe fn attach_interactive_button(hwnd: HWND) {
             orig_proc: None,
             hovered: false,
             tracking: false,
+            timer_active: false,
+            reduced_motion: !animations_enabled(),
             hover_progress: 0.0,
         }));
         if SetPropW(hwnd, HOVER_PROP.as_ptr(), state.cast()) == 0 {
@@ -177,17 +196,17 @@ pub unsafe fn attach_interactive_button(hwnd: HWND) {
     }
 }
 
-/// Returns the current 0.0..=1.0 hover transition progress for a subclassed button.
-pub unsafe fn hover_progress(hwnd: HWND) -> f32 {
+/// Returns (hover_progress, animations_enabled) for a subclassed button without extra syscalls.
+unsafe fn button_anim_state(hwnd: HWND) -> (f32, bool) {
     unsafe {
         if hwnd.is_null() {
-            return 0.0;
+            return (0.0, animations_enabled());
         }
         let ptr = GetPropW(hwnd, HOVER_PROP.as_ptr()) as *const ButtonAnim;
         if ptr.is_null() {
-            0.0
+            (0.0, animations_enabled())
         } else {
-            (*ptr).hover_progress
+            ((*ptr).hover_progress, !(*ptr).reduced_motion)
         }
     }
 }
@@ -208,12 +227,15 @@ unsafe extern "system" fn button_subclass_proc(
             WM_ERASEBKGND => return 1,
             WM_SETCURSOR => {
                 if IsWindowEnabled(hwnd) != 0 {
-                    let hand = LoadCursorW(std::ptr::null_mut(), IDC_HAND);
+                    let hand = hand_cursor();
                     if !hand.is_null() {
                         SetCursor(hand);
                         return 1;
                     }
                 }
+            }
+            WM_SETTINGCHANGE => {
+                (*ptr).reduced_motion = !animations_enabled();
             }
             WM_MOUSEMOVE => {
                 if !(*ptr).tracking {
@@ -229,10 +251,16 @@ unsafe extern "system" fn button_subclass_proc(
                 }
                 if !(*ptr).hovered {
                     (*ptr).hovered = true;
-                    if animations_enabled() {
-                        SetTimer(hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None);
-                    } else {
+                    (*ptr).reduced_motion = !animations_enabled();
+                    if (*ptr).reduced_motion {
+                        if (*ptr).timer_active {
+                            KillTimer(hwnd, HOVER_TIMER_ID);
+                            (*ptr).timer_active = false;
+                        }
                         (*ptr).hover_progress = 1.0;
+                    } else if !(*ptr).timer_active {
+                        SetTimer(hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None);
+                        (*ptr).timer_active = true;
                     }
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -241,10 +269,16 @@ unsafe extern "system" fn button_subclass_proc(
                 (*ptr).tracking = false;
                 if (*ptr).hovered {
                     (*ptr).hovered = false;
-                    if animations_enabled() {
-                        SetTimer(hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None);
-                    } else {
+                    (*ptr).reduced_motion = !animations_enabled();
+                    if (*ptr).reduced_motion {
+                        if (*ptr).timer_active {
+                            KillTimer(hwnd, HOVER_TIMER_ID);
+                            (*ptr).timer_active = false;
+                        }
                         (*ptr).hover_progress = 0.0;
+                    } else if !(*ptr).timer_active {
+                        SetTimer(hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None);
+                        (*ptr).timer_active = true;
                     }
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -254,22 +288,28 @@ unsafe extern "system" fn button_subclass_proc(
                     (*ptr).hovered = false;
                     (*ptr).tracking = false;
                     (*ptr).hover_progress = 0.0;
-                    KillTimer(hwnd, HOVER_TIMER_ID);
+                    if (*ptr).timer_active {
+                        KillTimer(hwnd, HOVER_TIMER_ID);
+                        (*ptr).timer_active = false;
+                    }
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
             WM_TIMER if wp == HOVER_TIMER_ID => {
-                let reduced = !animations_enabled();
-                let (next, keep_going) = step_hover((*ptr).hover_progress, (*ptr).hovered, reduced);
+                let (next, keep_going) =
+                    step_hover((*ptr).hover_progress, (*ptr).hovered, (*ptr).reduced_motion);
                 (*ptr).hover_progress = next;
-                if !keep_going {
+                if !keep_going && (*ptr).timer_active {
                     KillTimer(hwnd, HOVER_TIMER_ID);
+                    (*ptr).timer_active = false;
                 }
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 return 0;
             }
             WM_NCDESTROY => {
-                KillTimer(hwnd, HOVER_TIMER_ID);
+                if (*ptr).timer_active {
+                    KillTimer(hwnd, HOVER_TIMER_ID);
+                }
                 RemovePropW(hwnd, HOVER_PROP.as_ptr());
                 if let Some(f) = orig {
                     SetWindowLongPtrW(hwnd, GWLP_WNDPROC, f as usize as isize);
@@ -306,39 +346,56 @@ pub unsafe fn apply_dark_chrome(hwnd: HWND) {
     }
 }
 
+/// Fills a solid rectangle without allocating a temporary GDI brush.
+pub unsafe fn fill_rect(dc: HDC, r: RECT, fill: u32) {
+    unsafe {
+        let old_bk = SetBkColor(dc, color(fill));
+        ExtTextOutW(
+            dc,
+            0,
+            0,
+            ETO_OPAQUE,
+            &r,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        );
+        SetBkColor(dc, old_bk);
+    }
+}
+
 pub unsafe fn rounded_rect(dc: HDC, r: RECT, radius: i32, fill: u32, border: Option<u32>) {
     unsafe {
-        let brush = CreateSolidBrush(color(fill));
-        let pen = match border {
-            Some(b) => CreatePen(PS_SOLID, 1, color(b)),
-            None => std::ptr::null_mut(),
-        };
-        let oldb = SelectObject(dc, brush);
-        let oldp = if pen.is_null() {
-            SelectObject(dc, GetStockObject(NULL_PEN))
-        } else {
-            SelectObject(dc, pen)
+        let oldb = SelectObject(dc, GetStockObject(DC_BRUSH));
+        let old_brush_color = SetDCBrushColor(dc, color(fill));
+        let (oldp, old_pen_color) = match border {
+            Some(b) => {
+                let oldp = SelectObject(dc, GetStockObject(DC_PEN));
+                let old_c = SetDCPenColor(dc, color(b));
+                (oldp, Some(old_c))
+            }
+            None => (SelectObject(dc, GetStockObject(NULL_PEN)), None),
         };
         RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        SetDCBrushColor(dc, old_brush_color);
+        if let Some(old_c) = old_pen_color {
+            SetDCPenColor(dc, old_c);
+        }
         SelectObject(dc, oldb);
         SelectObject(dc, oldp);
-        DeleteObject(brush);
-        if !pen.is_null() {
-            DeleteObject(pen);
-        }
     }
 }
 
 pub unsafe fn draw_focus_ring(dc: HDC, mut r: RECT, radius: i32) {
     unsafe {
         InflateRect(&mut r, -1, -1);
-        let pen = CreatePen(PS_SOLID, 1, color(ACCENT_GLOW));
-        let oldp = SelectObject(dc, pen);
+        let oldp = SelectObject(dc, GetStockObject(DC_PEN));
+        let old_pen_color = SetDCPenColor(dc, color(ACCENT_GLOW));
         let oldb = SelectObject(dc, GetStockObject(NULL_BRUSH));
         RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        SetDCPenColor(dc, old_pen_color);
         SelectObject(dc, oldb);
         SelectObject(dc, oldp);
-        DeleteObject(pen);
     }
 }
 
@@ -346,14 +403,36 @@ pub unsafe fn draw_text(dc: HDC, mut r: RECT, s: &str, c: u32, flags: u32) {
     unsafe {
         SetTextColor(dc, color(c));
         SetBkMode(dc, TRANSPARENT as i32);
-        let mut b = wide(s);
-        DrawTextW(
-            dc,
-            b.as_mut_ptr(),
-            b.len() as i32 - 1,
-            &mut r,
-            flags | DT_NOPREFIX,
-        );
+        let mut stack = [0u16; 128];
+        let mut len = 0usize;
+        let mut overflow = false;
+        for u in s.encode_utf16() {
+            if len < stack.len() {
+                stack[len] = u;
+                len += 1;
+            } else {
+                overflow = true;
+                break;
+            }
+        }
+        if !overflow {
+            DrawTextW(
+                dc,
+                stack.as_mut_ptr(),
+                len as i32,
+                &mut r,
+                flags | DT_NOPREFIX,
+            );
+        } else {
+            let mut b = wide(s);
+            DrawTextW(
+                dc,
+                b.as_mut_ptr(),
+                b.len() as i32 - 1,
+                &mut r,
+                flags | DT_NOPREFIX,
+            );
+        }
     }
 }
 
@@ -384,9 +463,7 @@ unsafe fn with_double_buffer(dc: HDC, r: RECT, surface_bg: u32, draw: impl FnOnc
                 right: w,
                 bottom: h,
             };
-            let bg_brush = CreateSolidBrush(color(surface_bg));
-            FillRect(mem, &local, bg_brush);
-            DeleteObject(bg_brush);
+            fill_rect(mem, local, surface_bg);
             draw(mem, local);
             BitBlt(dc, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
             if !old_font.is_null() {
@@ -408,28 +485,26 @@ unsafe fn with_double_buffer(dc: HDC, r: RECT, surface_bg: u32, draw: impl FnOnc
 /// Draws an owner-draw button from a Win32 DRAWITEMSTRUCT with smooth hover & focus-visible states.
 pub unsafe fn draw_button_item(d: &DRAWITEMSTRUCT, title: &str, kind: ButtonKind) {
     unsafe {
-        let hover = hover_progress(d.hwndItem);
-        draw_button_styled(d.hDC, d.rcItem, title, kind, d.itemState, hover, BG);
+        let (hover, anim) = button_anim_state(d.hwndItem);
+        draw_button_styled_inner(d.hDC, d.rcItem, title, kind, d.itemState, hover, anim, BG);
     }
 }
 
-pub unsafe fn draw_button_styled(
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_button_styled_inner(
     dc: HDC,
     r: RECT,
     title: &str,
     kind: ButtonKind,
     state: u32,
     hover: f32,
+    anim_enabled: bool,
     surface_bg: u32,
 ) {
     unsafe {
         let disabled = state & ODS_DISABLED != 0;
         let pressed = state & ODS_SELECTED != 0;
-        let eased = if disabled {
-            0.0
-        } else {
-            ease_out_cubic(hover)
-        };
+        let eased = if disabled { 0.0 } else { ease_out_cubic(hover) };
         let (fill, border, text_color) = if disabled {
             (BUTTON_DISABLED, PANEL_BORDER, TEXT_MUTED)
         } else {
@@ -484,7 +559,7 @@ pub unsafe fn draw_button_styled(
                 ),
             }
         };
-        let press_offset = i32::from(pressed && !disabled && animations_enabled());
+        let press_offset = i32::from(pressed && !disabled && anim_enabled);
         with_double_buffer(dc, r, surface_bg, |bdc, br| {
             rounded_rect(bdc, br, 10, fill, Some(border));
             if !disabled {
@@ -496,9 +571,7 @@ pub unsafe fn draw_button_styled(
                             right: br.right - 10,
                             bottom: br.bottom - 1,
                         };
-                        let brush = CreateSolidBrush(color(ACCENT_GLOW));
-                        FillRect(bdc, &bar, brush);
-                        DeleteObject(brush);
+                        fill_rect(bdc, bar, ACCENT_GLOW);
                     }
                     ButtonKind::Tab { active: false } if eased > 0.02 => {
                         let inset = 18 - (eased * 6.0).round() as i32;
@@ -509,9 +582,7 @@ pub unsafe fn draw_button_styled(
                             bottom: br.bottom - 1,
                         };
                         let bar_color = lerp_rgb(TAB_HOVER, ACCENT_BORDER, eased * 0.85);
-                        let brush = CreateSolidBrush(color(bar_color));
-                        FillRect(bdc, &bar, brush);
-                        DeleteObject(brush);
+                        fill_rect(bdc, bar, bar_color);
                     }
                     _ => {}
                 }
@@ -538,11 +609,8 @@ pub unsafe fn draw_color_button(d: &DRAWITEMSTRUCT, title: &str, rgb_bytes: [u8;
     unsafe {
         let disabled = d.itemState & ODS_DISABLED != 0;
         let pressed = d.itemState & ODS_SELECTED != 0;
-        let eased = if disabled {
-            0.0
-        } else {
-            ease_out_cubic(hover_progress(d.hwndItem))
-        };
+        let (hover, anim_enabled) = button_anim_state(d.hwndItem);
+        let eased = if disabled { 0.0 } else { ease_out_cubic(hover) };
         let fill = if disabled {
             BUTTON_DISABLED
         } else if pressed {
@@ -562,7 +630,7 @@ pub unsafe fn draw_color_button(d: &DRAWITEMSTRUCT, title: &str, rgb_bytes: [u8;
         } else {
             lerp_rgb(0x6b7788, 0xa9b8cc, eased)
         };
-        let press_offset = i32::from(pressed && !disabled && animations_enabled());
+        let press_offset = i32::from(pressed && !disabled && anim_enabled);
         let rgb = (u32::from(rgb_bytes[0]) << 16)
             | (u32::from(rgb_bytes[1]) << 8)
             | u32::from(rgb_bytes[2]);
