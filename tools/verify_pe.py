@@ -3,7 +3,7 @@ import struct
 import sys
 from pathlib import Path
 
-def verify(path):
+def verify(path, expected_version=None):
     b = Path(path).read_bytes()
     def u16(p): return struct.unpack_from('<H', b, p)[0]
     def u32(p): return struct.unpack_from('<I', b, p)[0]
@@ -51,6 +51,46 @@ def verify(path):
     assert pipl, 'Missing PiPL resource'
     assert any(b'Nasaat GlitchTrace' in p for p in pipl), 'Wrong match name'
     assert any(b'GlitchTrace' in p for p in pipl), 'Wrong effect name'
-    print(f'PASS: x64 DLL, EffectMain, registration entrypoint, GlitchTrace PiPL ({len(b):,} bytes)')
+    if expected_version:
+        parts = [int(v) for v in expected_version.split('.')]
+        assert len(parts) == 3
+        native = parts + [0]
+        version_data = [data for path, data in payloads if path[0] == 16]
+        assert version_data, 'Missing Windows VERSIONINFO'
+        found = False
+        for data in version_data:
+            pos = data.find(struct.pack('<I', 0xfeef04bd))
+            if pos >= 0:
+                ms, ls = struct.unpack_from('<II', data, pos + 8)
+                found |= [ms >> 16, ms & 65535, ls >> 16, ls & 65535] == native
+        assert found, 'Windows file version does not match Cargo'
+        major, minor, patch = parts
+        pf_version = ((major >> 3) & 15) << 26 | (major & 7) << 19 | minor << 15 | patch << 11 | 3 << 9
+        matching = False
+        for data in pipl:
+            pos = data.find(b'MIB8REVe')
+            if pos >= 0:
+                matching |= struct.unpack_from('<I', data, pos + 16)[0] == pf_version
+        assert matching, 'PiPL version does not match the numeric release mapping'
+    if expected_version and tuple(parts) >= (4,2,0):
+        def flag(key):
+            values=[]
+            for data in pipl:
+                pos=data.find(b'MIB8'+key[::-1])
+                if pos>=0: values.append(struct.unpack_from('<I',data,pos+16)[0])
+            assert len(values)==1, 'Missing/ambiguous native flag property'
+            return values[0]
+        flags=flag(b'eGLO');flags2=flag(b'eGL2')
+        assert flags & ((1<<1)|(1<<26)) == (1<<1)|(1<<26), 'Missing wide-time/UI flags'
+        assert flags2 & (1<<17), 'Missing automatic temporal dependency tracking'
+        if tuple(parts)>=(4,3,0):
+            assert flags & (1<<2) and flags2 & 1, "Missing time-template dynamic flag capability"
+        assert not flags2 & ((1<<25)|(1<<27)), 'Unexpected GPU/MFR flags'
+    print(f'PASS: x64 DLL, EffectMain, registration entrypoint, GlitchTrace PiPL ({len(b):,} bytes); version {expected_version or "not requested"}')
 
-if __name__ == '__main__': verify(sys.argv[1])
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('path'); parser.add_argument('--version')
+    args = parser.parse_args()
+    verify(args.path, args.version)

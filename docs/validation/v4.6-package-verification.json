@@ -1,0 +1,54 @@
+{
+  "version": "4.6.0",
+  "source_runtime_fingerprint": "0c65c139bf40b6178dc368fbfab637fab662840f9dcb93fa567ce456c30c16c1",
+  "rust_tests": 120,
+  "jsx_node_contracts": 19,
+  "es3_files": 5,
+  "portable_entries": 253,
+  "all_packaged_bytes_match": true,
+  "exact_template_in_aex": true,
+  "exact_aex_in_setup": true,
+  "system_imports": {
+    "GlitchTrace.aex": [
+      "comdlg32.dll",
+      "GDI32.dll",
+      "KERNEL32.dll",
+      "msvcrt.dll",
+      "ntdll.dll",
+      "USER32.dll",
+      "USERENV.dll",
+      "WS2_32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "bcryptprimitives.dll",
+      "comctl32.dll",
+      "dwmapi.dll",
+      "kernel32.dll"
+    ],
+    "GlitchTrace_v4.6_Setup.exe": [
+      "KERNEL32.dll",
+      "msvcrt.dll",
+      "ntdll.dll",
+      "SHELL32.dll",
+      "USER32.dll",
+      "USERENV.dll",
+      "WS2_32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "bcryptprimitives.dll"
+    ]
+  },
+  "files": {
+    "GlitchTrace.aex": {
+      "bytes": 3035608,
+      "sha256": "3de07c8ef45ab2e4f8cce186be3d25d7c386cacb1f84267bedb88479d80af24e"
+    },
+    "GlitchTrace_v4.6_Setup.exe": {
+      "bytes": 6229104,
+      "sha256": "6fce3bfce924733adc982635f3b1f855a8d9f4c759baf979780b3a0e94fc04db"
+    },
+    "GlitchTrace_v4.6_Portable.zip": {
+      "bytes": 4446126,
+      "sha256": "4849557c8c9782696770458196c690daaf2578372ccd1691e2b4f52c5947591d"
+    }
+  },
+  "windows_ae_execution": "not run"
+}

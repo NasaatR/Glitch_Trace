@@ -6,7 +6,7 @@ fn plain() -> Settings {
         text: false,
         markers: false,
         connections: false,
-        ..Settings::default()
+        ..Settings::legacy_v4()
     }
 }
 fn fixture() -> (Vec<Pixel>, usize, usize) {
@@ -67,6 +67,66 @@ fn mask_cutoff_blur_and_transparency() {
             .iter()
             .all(|x| *x == 1)
     );
+}
+#[test]
+fn key_color_detection_is_independent_of_premultiplied_opacity() {
+    let s = Settings {
+        threshold: 0.,
+        ..plain()
+    };
+    let p = vec![
+        [0., 1., 0., 1.],
+        [0., 0.5, 0., 0.5],
+        [0., 1. / 255., 0., 1. / 255.],
+        [0., 1. / 32768., 0., 1. / 32768.],
+        [0., 0., 0.5, 0.5],
+        [0., 1., 0., 0.],
+    ];
+    assert_eq!(
+        mask(&p, p.len(), 1, &s, &mut || true).unwrap(),
+        vec![1, 1, 1, 1, 0, 0]
+    );
+}
+#[test]
+fn semitransparent_edges_keep_region_bounds_and_source_pixels() {
+    let mut p = vec![[0.; 4]; 8 * 5];
+    for y in 1..4 {
+        for (x, alpha) in [(2, 0.25), (3, 1.), (4, 0.5)] {
+            p[y * 8 + x] = [0., alpha, 0., alpha];
+        }
+    }
+    let o = render(&p, 8, 5, &plain(), || true).unwrap();
+    assert_eq!(o.pixels, p);
+    assert_eq!(
+        o.boxes,
+        vec![Box2 {
+            x0: 2.,
+            y0: 1.,
+            x1: 5.,
+            y1: 4.
+        }]
+    );
+}
+#[test]
+fn hidden_rgb_does_not_change_blurred_detection() {
+    let s = Settings {
+        threshold: 20.,
+        blur: 1.,
+        ..plain()
+    };
+    let mut a = vec![[0., 1., 0., 1.]; 11 * 11];
+    let mut b = a.clone();
+    for y in 4..7 {
+        for x in 4..7 {
+            a[y * 11 + x] = [0.; 4];
+            b[y * 11 + x] = [0., 1., 0., 0.];
+        }
+    }
+    let first = mask(&a, 11, 11, &s, &mut || true).unwrap();
+    let second = mask(&b, 11, 11, &s, &mut || true).unwrap();
+    assert!(first.contains(&1));
+    assert!(first.contains(&0));
+    assert_eq!(first, second);
 }
 #[test]
 fn alpha_mode_and_union_opacity() {
@@ -225,4 +285,26 @@ fn quality_modes_and_narrow_frames() {
         assert_eq!(render(&p, 1, 63, &s, || true).unwrap().boxes.len(), 1);
         assert_eq!(render(&p, 63, 1, &s, || true).unwrap().boxes.len(), 1);
     }
+}
+
+#[test]
+fn float_source_preserves_hdr_negative_rgb_and_partial_alpha() {
+    let p = vec![[4., -1., 2., 0.5]; 12];
+    assert_eq!(render(&p, 4, 3, &plain(), || true).unwrap().pixels, p);
+}
+
+#[test]
+fn overlays_composite_without_clipping_float_hdr() {
+    let p = vec![[4., -1., 2., 1.]; 12];
+    let s = Settings {
+        key: [4., -1., 2., 1.],
+        boxes: true,
+        border_width: 0.,
+        fill: [1., 0., 0., 1.],
+        fill_opacity: 0.25,
+        ..plain()
+    };
+    let o = render(&p, 4, 3, &s, || true).unwrap();
+    assert_eq!(o.boxes.len(), 1);
+    assert!(o.pixels.iter().all(|p| *p == [3.25, -0.75, 1.5, 1.]));
 }

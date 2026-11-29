@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gap: 5.,
         arrows: true,
         marker_size: 12.,
-        ..Settings::default()
+        ..Settings::legacy_v4()
     };
     let out = render(&image, w, h, &settings, || true)?;
     assert_eq!(out.boxes.len(), 3);

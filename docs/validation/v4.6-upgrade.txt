@@ -1,0 +1,1 @@
+PASS: real prior -> current AEX update, 2 duplicates retired, 3 exact external .bak files, 1 active AEX, repeat no-op, uninstall retains recovery. Linux filesystem simulation only.

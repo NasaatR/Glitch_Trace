@@ -1,0 +1,3 @@
+windows-link-0.2.1
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/windows-link/0.2.1

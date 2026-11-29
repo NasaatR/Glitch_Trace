@@ -1,5 +1,4 @@
-#define ProductVersion "1.0.0"
-#define DisplayVersion "1.0 Preview 1"
+#include "version.iss"
 [Setup]
 AppId={{385171E8-3D9F-4955-8763-641EC3DD1733}
 AppName=GlitchTrace
@@ -16,7 +15,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 PrivilegesRequired=admin
 OutputDir=..\dist
-OutputBaseFilename=GlitchTrace_v1.0-preview.1_windows-x64_setup
+OutputBaseFilename={#PackagePrefix}_Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -25,6 +24,7 @@ CloseApplications=yes
 CloseApplicationsFilter=*.aex
 RestartApplications=no
 SetupLogging=yes
+SetupMutex=Local\Nasaat.GlitchTrace.Setup
 LicenseFile=..\LICENSE
 InfoBeforeFile=..\docs\INSTALL-NOTICE.txt
 
@@ -44,15 +44,77 @@ Name: "{group}\GlitchTrace Help"; Filename: "https://github.com/NasaatR/Glitch_T
 Name: "{group}\Uninstall GlitchTrace"; Filename: "{uninstallexe}"
 
 [Code]
-procedure BackupPrevious;
-var Existing, Folder, Backup: String;
+var BackupCounter: Integer;
+    LegacyRepaired: Boolean;
+
+function RecoveryFilename: String;
+var Folder, Candidate: String;
 begin
+  Folder := ExpandConstant('{commonappdata}\Nasaat\GlitchTrace\Recovery\Inno');
+  if not ForceDirectories(Folder) then
+    RaiseException('Could not create the recovery directory outside Adobe.');
+  repeat
+    BackupCounter := BackupCounter + 1;
+    Candidate := Folder + '\GlitchTrace-' + GetDateTimeString('yyyymmdd-hhnnss', '-', ':') + '-' + IntToStr(BackupCounter) + '.aex.bak';
+  until not FileExists(Candidate);
+  Result := Candidate;
+end;
+
+procedure RetireLegacyBackupCopies(Folder: String);
+var FindRec: TFindRec;
+    Source, Backup, Disabled: String;
+begin
+  if not DirExists(Folder) then exit;
+  if FindFirst(Folder + '\*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and ((FindRec.Attributes and $400) = 0) then begin
+          Source := Folder + '\' + FindRec.Name;
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            RetireLegacyBackupCopies(Source)
+          else if CompareText(FindRec.Name, 'GlitchTrace.aex') = 0 then begin
+            Backup := RecoveryFilename;
+            if not FileCopy(Source, Backup, True) then
+              RaiseException('Could not preserve an old backup plugin before disabling it.');
+            if GetSHA256OfFile(Source) <> GetSHA256OfFile(Backup) then
+              RaiseException('Recovery copy verification failed.');
+            Disabled := Source + '.disabled-' + IntToStr(BackupCounter) + '.bak';
+            if not RenameFile(Source, Disabled) then
+              RaiseException('Could not disable an old backup plugin. Close Adobe applications and retry.');
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure BackupPrevious;
+var Existing, Backup: String;
+    FindRec: TFindRec;
+begin
+  if not LegacyRepaired then begin
+    RetireLegacyBackupCopies(ExpandConstant('{app}\Backups'));
+    if FindFirst(ExpandConstant('{app}\.GlitchTrace-stage-*'), FindRec) then begin
+      try
+        repeat
+          if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and ((FindRec.Attributes and $400) = 0) then
+            RetireLegacyBackupCopies(ExpandConstant('{app}\') + FindRec.Name);
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+    LegacyRepaired := True;
+  end;
   Existing := ExpandConstant('{app}\GlitchTrace.aex');
   if FileExists(Existing) then begin
-    Folder := ExpandConstant('{app}\Backups');
-    Backup := Folder + '\GlitchTrace-' + GetDateTimeString('yyyymmdd-hhnnss', '-', ':') + '.aex.bak';
-    if (not ForceDirectories(Folder)) or (not FileCopy(Existing, Backup, True)) then
-      RaiseException('Could not back up the existing GlitchTrace plugin. Installation stopped before replacement.');
-    Log('Previous GlitchTrace binary backed up.');
+    Backup := RecoveryFilename;
+    if not FileCopy(Existing, Backup, True) then
+      RaiseException('Could not back up the existing plugin. Installation stopped before replacement.');
+    if GetSHA256OfFile(Existing) <> GetSHA256OfFile(Backup) then
+      RaiseException('Plugin backup verification failed. Installation stopped.');
+    Log('Previous plugin preserved outside Adobe as a non-loadable .bak file.');
   end;
 end;

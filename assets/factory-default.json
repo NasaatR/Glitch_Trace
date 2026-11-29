@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "effect": "Nasaat GlitchTrace",
+  "version": "4.0.0",
+  "settings": {
+    "key": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "threshold": 40.0,
+    "show_mask": false,
+    "blur": 0.0,
+    "alpha_layer": false,
+    "quality": 0,
+    "boxes": true,
+    "border": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "border_width": 4.0,
+    "fill": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "fill_opacity": 0.0,
+    "gaps": true,
+    "gap_size": 0.2,
+    "text": true,
+    "text_color": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "text_scale": 2.0,
+    "text_offset": 4.0,
+    "markers": true,
+    "marker_type": 2,
+    "marker_color": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "marker_size": 15.0,
+    "marker_width": 1.0,
+    "connections": true,
+    "line_color": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "line_opacity": 1.0,
+    "line_width": 1.0,
+    "curvature": 0.5,
+    "dashed": true,
+    "dash": 10.0,
+    "gap": 5.0,
+    "arrows": false,
+    "arrow_size": 8.0,
+    "arrow_angle": 30.0,
+    "arrow_position": 0.5,
+    "arrow_filled": true,
+    "text_background": true,
+    "text_background_color": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "text_background_opacity": 0.8,
+    "text_padding": [
+      4.0,
+      3.0
+    ],
+    "text_radius": 2.0
+  },
+  "label_content": "coordinates",
+  "custom_text": "LABEL"
+}

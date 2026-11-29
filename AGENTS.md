@@ -2,6 +2,14 @@
 
 ## Start and ownership
 
+**Connected Account A, 2026-11-29:** the owner requested integration of the complete
+Account B v4.6 source into this repository. Root OFFLINE_SESSION.json is not part
+of the connected checkout. Use current main and PROJECT_STATE; offline instructions
+apply only to a future explicitly supplied archive workspace.
+Keep issued v4.6 GNU asset bytes immutable. CI MSVC builds are validation artifacts;
+no automatic v4.6 republication. Preserve the unresolved post-Null AE crash status.
+
+
 **Archive mode:** if `OFFLINE_SESSION.json` exists, read docs/OFFLINE_WORK.md first.
 The user has selected work without GitHub for the receiving account. In this
 mode the archive is the starting source; skip remote fetch/push/claim requirements.
@@ -23,8 +31,8 @@ are available here. Do not spawn agents unless the current user authorizes it.
 - Preserve GlitchTrace, `Nasaat GlitchTrace`, category Nasaat, the installer AppId,
   settings/parameter identity, existing licenses and small Made by Nasaat credit.
 - Russian conversation; English code, comments, documentation, GitHub and new UI.
-- Baseline fidelity to the supplied reference comes before new text/background
-  functionality. Follow [docs/ROADMAP.md](docs/ROADMAP.md) and the actual user scope.
+- The current user permits independent SmartFX/text/background work while host
+  evidence is unavailable; all original baseline/GPU/MFR goals remain in scope. Follow [docs/ROADMAP.md](docs/ROADMAP.md) and the actual user scope.
 - The preview is not a 100% clone. Do not relabel unknown behavior as verified,
   and do not equate core tests, Windows loading or CI with an After Effects run.
 - No original binary, shader source, font atlas, activation library or keys in
@@ -75,7 +83,7 @@ Do not add Codex/AI coauthor attribution. Repo guidance cannot grant a connectio
 write access; follow the current user's authorization and actual tool results.
 
 Before a new binary release follow [docs/RELEASING.md](docs/RELEASING.md): current
-workflow names/tag are hardcoded to Preview 1 and will skip an existing release.
+Cargo drives native/version and package names; synchronize all build routes.
 Never replace an issued asset under its old version. Keep the installer-first path
 and bundled notices; signing and AE validation must be described honestly.
 

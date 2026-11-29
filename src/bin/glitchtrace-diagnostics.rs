@@ -58,7 +58,7 @@ fn collect() -> Result<(), Box<dyn std::error::Error>> {
     );
     let report = format!(
         "GlitchTrace {}\nBuild: {}\nReport UTC Unix time: {stamp}\nOS: {os}\nGPU: {gpu}\nAE installations: {ae}\nRenderer: CPU (GPU is environment information only)\n\nIssue: [describe]\nSteps to reproduce: [describe]\nExpected / actual: [describe]\n\nPaste the effect's Copy Diagnostic Report output here too.\nNo project content, license keys, username, or full file paths are intentionally collected.\nReview the report before sharing. Nothing is uploaded automatically.\n",
-        env!("CARGO_PKG_VERSION"),
+        env!("GLITCHTRACE_DISPLAY_VERSION"),
         env!("GLITCHTRACE_BUILD_SHA")
     );
     let root =

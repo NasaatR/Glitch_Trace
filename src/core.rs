@@ -1,9 +1,15 @@
 //! Independent CPU reference renderer. Input/output are premultiplied RGBA.
 //! No host calls, network access, image assets or original binary code.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 pub type Pixel = [f32; 4];
 pub type Color = [f32; 4];
+#[derive(Clone, Debug)]
+pub struct LabelRaster {
+    pub width: usize,
+    pub height: usize,
+    pub alpha: Vec<u8>,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Box2 {
     pub x0: f32,
@@ -12,11 +18,12 @@ pub struct Box2 {
     pub y1: f32,
 }
 impl Box2 {
-    fn center(self) -> [f32; 2] {
+    pub fn center(self) -> [f32; 2] {
         [(self.x0 + self.x1) * 0.5, (self.y0 + self.y1) * 0.5]
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub key: Color,
     pub threshold: f32,
@@ -54,10 +61,75 @@ pub struct Settings {
     pub arrow_position: f32,
     pub arrow_filled: bool,
     /// Render pixels per full-resolution pixel. Independent X/Y preview scales.
+    #[serde(skip, default = "unit_scale")]
     pub scale: [f32; 2],
+    /// Canvas origin in rendered layer pixels (SmartFX may check out an offset world).
+    #[serde(skip)]
+    pub origin: [f32; 2],
+    #[serde(skip)]
+    pub custom_label: Option<Arc<LabelRaster>>,
+    pub text_background: bool,
+    pub text_background_color: Color,
+    pub text_background_opacity: f32,
+    pub text_padding: [f32; 2],
+    pub text_radius: f32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::typography::Typography::is_default"
+    )]
+    pub typography: crate::typography::Typography,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::temporal::Stabilization::is_default"
+    )]
+    pub stabilization: crate::temporal::Stabilization,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min_region_area: f32,
+    #[serde(skip)]
+    pub history: Vec<Vec<Box2>>,
+    #[serde(default, skip_serializing_if = "crate::motion::Motion::is_default")]
+    pub motion: crate::motion::Motion,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::motion::ExportOptions::is_default"
+    )]
+    pub export: crate::motion::ExportOptions,
+    #[serde(skip)]
+    pub label_mode: usize,
+    #[serde(skip)]
+    pub custom_text: String,
+    #[serde(skip)]
+    pub template: Option<Arc<crate::templates::Template>>,
+    #[serde(skip)]
+    pub dynamic_labels: Vec<Arc<LabelRaster>>,
+    #[serde(skip)]
+    pub time: f64,
+    #[serde(skip)]
+    pub interval: f64,
+    #[serde(skip)]
+    pub frame: f64,
+    #[serde(skip, default = "unit_time_sign")]
+    pub time_step_sign: f64,
+    #[serde(skip)]
+    pub required_history: usize,
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.
+}
+fn unit_time_sign() -> f64 {
+    1.
+}
+fn unit_scale() -> [f32; 2] {
+    [1.; 2]
 }
 impl Default for Settings {
     fn default() -> Self {
+        crate::presets::factory().settings.clone()
+    }
+}
+impl Settings {
+    /// Issued v4 values for legacy backfill and historical regression fixtures.
+    pub fn legacy_v4() -> Self {
         Self {
             key: [0., 1., 0., 1.],
             threshold: 10.,
@@ -95,11 +167,52 @@ impl Default for Settings {
             arrow_position: 0.5,
             arrow_filled: true,
             scale: [1.; 2],
+            origin: [0.; 2],
+            custom_label: None,
+            text_background: false,
+            text_background_color: [0., 0., 0., 1.],
+            text_background_opacity: 0.8,
+            text_padding: [4., 3.],
+            text_radius: 2.,
+            typography: crate::typography::Typography::default(),
+            stabilization: crate::temporal::Stabilization::default(),
+            min_region_area: 0.,
+            history: Vec::new(),
+            motion: crate::motion::Motion::default(),
+            export: crate::motion::ExportOptions::default(),
+            label_mode: 0,
+            custom_text: String::new(),
+            template: None,
+            dynamic_labels: Vec::new(),
+            time: 0.,
+            interval: 0.,
+            frame: 0.,
+            time_step_sign: 1.,
+            required_history: 0,
         }
     }
 }
 impl Settings {
     pub fn validate(&self) -> Result<(), RenderError> {
+        if self.required_history > crate::temporal::MAX_HISTORY
+            || !self.motion.valid()
+            || !self.export.valid()
+            || self.label_mode >= 12
+            || ![self.time, self.interval, self.frame, self.time_step_sign]
+                .iter()
+                .all(|v| v.is_finite())
+            || self.interval < 0.
+            || self.time_step_sign.abs() != 1.
+        {
+            return Err(RenderError::InvalidSettings);
+        }
+        if !self.typography.valid()
+            || !self.stabilization.valid()
+            || !self.min_region_area.is_finite()
+            || !(0. ..=1_000_000.).contains(&self.min_region_area)
+        {
+            return Err(RenderError::InvalidSettings);
+        }
         let numbers = [
             self.threshold,
             self.blur,
@@ -120,6 +233,12 @@ impl Settings {
             self.arrow_position,
             self.scale[0],
             self.scale[1],
+            self.origin[0],
+            self.origin[1],
+            self.text_background_opacity,
+            self.text_padding[0],
+            self.text_padding[1],
+            self.text_radius,
         ];
         if numbers
             .iter()
@@ -129,6 +248,7 @@ impl Settings {
             .chain(self.text_color.iter())
             .chain(self.marker_color.iter())
             .chain(self.line_color.iter())
+            .chain(self.text_background_color.iter())
             .any(|v| !v.is_finite())
         {
             return Err(RenderError::InvalidSettings);
@@ -140,6 +260,9 @@ impl Settings {
             || !(0. ..=1.).contains(&self.line_opacity)
             || !(-1. ..=1.).contains(&self.curvature)
             || !(0. ..=1.).contains(&self.arrow_position)
+            || !(0. ..=1.).contains(&self.text_background_opacity)
+            || self.text_padding.iter().any(|v| *v < 0. || *v > 1000.)
+            || !(0. ..=1000.).contains(&self.text_radius)
             || !(1. ..=89.).contains(&self.arrow_angle)
             || !(0.1..=20.).contains(&self.text_scale)
             || self.quality > 5
@@ -158,6 +281,27 @@ impl Settings {
             .any(|x| *x < 0. || *x > 1000.)
         {
             return Err(RenderError::InvalidSettings);
+        }
+        if self.dynamic_labels.len() > 512 {
+            return Err(RenderError::InvalidSettings);
+        }
+        let mut bytes = 0usize;
+        let mut seen = std::collections::HashSet::new();
+        for label in self.custom_label.iter().chain(self.dynamic_labels.iter()) {
+            if label.width.checked_mul(label.height) != Some(label.alpha.len())
+                || label.width > 8192
+                || label.height > 4096
+            {
+                return Err(RenderError::InvalidSettings);
+            }
+            if seen.insert(Arc::as_ptr(label) as usize) {
+                bytes = bytes
+                    .checked_add(label.alpha.len())
+                    .ok_or(RenderError::Allocation)?;
+            }
+            if bytes > 32_000_000 {
+                return Err(RenderError::InvalidSettings);
+            }
         }
         Ok(())
     }
@@ -210,9 +354,18 @@ pub fn mask(
         for x in 0..w {
             let i = y * w + x;
             let p = input[i];
-            d[i] =
-                ((p[0] - s.key[0]).powi(2) + (p[1] - s.key[1]).powi(2) + (p[2] - s.key[2]).powi(2))
-                    .sqrt();
+            // AE supplies premultiplied RGB; the key is an unassociated color.
+            // Compare color independently of opacity, without changing the source.
+            // Hidden RGB at zero alpha must not affect neighboring blurred pixels.
+            let rgb = if p[3] > 0. {
+                [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
+            } else {
+                [0.; 3]
+            };
+            d[i] = ((rgb[0] - s.key[0]).powi(2)
+                + (rgb[1] - s.key[1]).powi(2)
+                + (rgb[2] - s.key[2]).powi(2))
+            .sqrt();
         }
     }
     // Separable Gaussian is equivalent to the square 2D kernel, with clamped edges.
@@ -228,34 +381,36 @@ pub fn mask(
             *k /= sum;
         }
         let mut tmp = zeros::<f32>(d.len())?;
+        let r = radius as usize;
+        let mut padded = zeros::<f32>(w.checked_add(2 * r).ok_or(RenderError::Allocation)?)?;
         for y in 0..h {
             if y % 8 == 0 {
                 checkpoint(cb)?;
             }
-            for x in 0..w {
-                tmp[y * w + x] = kernel
-                    .iter()
-                    .enumerate()
-                    .map(|(k, a)| {
-                        let xx = (x as i32 + k as i32 - radius).clamp(0, w as i32 - 1) as usize;
-                        d[y * w + xx] * a
-                    })
-                    .sum();
+            let row = &d[y * w..(y + 1) * w];
+            padded[..r].fill(row[0]);
+            padded[r..r + w].copy_from_slice(row);
+            padded[r + w..].fill(row[w - 1]);
+            let target = &mut tmp[y * w..(y + 1) * w];
+            // Keep the scalar kernel's accumulation order for each pixel while
+            // processing adjacent pixels together. No approximate blur or fast math.
+            for (k, weight) in kernel.iter().enumerate() {
+                for (dst, src) in target.iter_mut().zip(&padded[k..k + w]) {
+                    *dst += src * weight;
+                }
             }
         }
         for y in 0..h {
             if y % 8 == 0 {
                 checkpoint(cb)?;
             }
-            for x in 0..w {
-                d[y * w + x] = kernel
-                    .iter()
-                    .enumerate()
-                    .map(|(k, a)| {
-                        let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
-                        tmp[yy * w + x] * a
-                    })
-                    .sum();
+            let target = &mut d[y * w..(y + 1) * w];
+            target.fill(0.);
+            for (k, weight) in kernel.iter().enumerate() {
+                let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
+                for (dst, src) in target.iter_mut().zip(&tmp[yy * w..(yy + 1) * w]) {
+                    *dst += src * weight;
+                }
             }
         }
     }
@@ -274,6 +429,19 @@ pub fn detect(
     quality: usize,
     cb: &mut impl FnMut() -> bool,
 ) -> Result<Vec<Box2>, RenderError> {
+    detect_min_area(m, w, h, quality, 0., cb)
+}
+pub fn detect_min_area(
+    m: &[u8],
+    w: usize,
+    h: usize,
+    quality: usize,
+    min_area: f32,
+    cb: &mut impl FnMut() -> bool,
+) -> Result<Vec<Box2>, RenderError> {
+    if !min_area.is_finite() || min_area < 0. {
+        return Err(RenderError::InvalidSettings);
+    }
     if w.checked_mul(h) != Some(m.len()) || w == 0 || h == 0 || quality > 5 {
         return Err(RenderError::Dimensions);
     }
@@ -313,6 +481,9 @@ pub fn detect(
                     }
                 }
             }
+            if (count as f32 * (step * step) as f32) < min_area {
+                continue;
+            }
             boxes.push(Box2 {
                 x0: (xmin * step) as f32,
                 y0: (ymin * step) as f32,
@@ -330,6 +501,7 @@ struct Coverage {
     w: usize,
     h: usize,
     a: Vec<f32>,
+    dirty: Option<[usize; 4]>,
 }
 impl Coverage {
     fn new(w: usize, h: usize) -> Result<Self, RenderError> {
@@ -337,10 +509,15 @@ impl Coverage {
             w,
             h,
             a: zeros(w * h)?,
+            dirty: None,
         })
     }
     fn clear(&mut self) {
-        self.a.fill(0.);
+        if let Some([x0, y0, x1, y1]) = self.dirty.take() {
+            for y in y0..y1 {
+                self.a[y * self.w + x0..y * self.w + x1].fill(0.);
+            }
+        }
     }
     fn plot(&mut self, x: i32, y: i32, a: f32) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
@@ -353,6 +530,19 @@ impl Coverage {
         let x1 = (b.x1.ceil() as i32).min(self.w as i32);
         let y0 = (b.y0.floor() as i32).max(0);
         let y1 = (b.y1.ceil() as i32).min(self.h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let bounds = [x0 as usize, y0 as usize, x1 as usize, y1 as usize];
+        self.dirty = Some(match self.dirty {
+            Some(old) => [
+                old[0].min(bounds[0]),
+                old[1].min(bounds[1]),
+                old[2].max(bounds[2]),
+                old[3].max(bounds[3]),
+            ],
+            None => bounds,
+        });
         for y in y0..y1 {
             for x in x0..x1 {
                 self.plot(x, y, f(x as f32 + 0.5, y as f32 + 0.5));
@@ -429,12 +619,21 @@ impl Coverage {
         );
     }
     fn composite(&self, out: &mut [Pixel], color: Color, opacity: f32) {
-        for (p, a) in out.iter_mut().zip(&self.a) {
-            let a = (a * color[3] * opacity).clamp(0., 1.);
-            for c in 0..3 {
-                p[c] = color[c] * a + p[c] * (1. - a);
+        if opacity <= 0. || color[3] <= 0. {
+            return;
+        }
+        let Some([x0, y0, x1, y1]) = self.dirty else {
+            return;
+        };
+        for y in y0..y1 {
+            let range = y * self.w + x0..y * self.w + x1;
+            for (p, a) in out[range.clone()].iter_mut().zip(&self.a[range]) {
+                let a = (a * color[3] * opacity).clamp(0., 1.);
+                for c in 0..3 {
+                    p[c] = color[c] * a + p[c] * (1. - a);
+                }
+                p[3] = a + p[3] * (1. - a);
             }
-            p[3] = a + p[3] * (1. - a);
         }
     }
 }
@@ -510,32 +709,310 @@ fn glyph(ch: char) -> [u8; 7] {
         'y' => [0, 0, 17, 17, 15, 1, 14],
         ':' => [0, 4, 4, 0, 4, 4, 0],
         '-' => [0, 0, 0, 14, 0, 0, 0],
+        'w' | 'W' => [0, 0, 17, 17, 21, 21, 10],
+        'h' | 'H' => [16, 16, 30, 17, 17, 17, 17],
+        'a' | 'A' => [0, 0, 14, 1, 15, 17, 15],
+        '#' => [10, 10, 31, 10, 31, 10, 10],
+        '%' => [25, 25, 2, 4, 8, 19, 19],
+        '.' => [0, 0, 0, 0, 0, 12, 12],
+        '/' => [1, 1, 2, 4, 8, 16, 16],
+        'B' => [30, 17, 17, 30, 17, 17, 30],
+        'C' => [14, 17, 16, 16, 16, 17, 14],
+        'D' => [30, 17, 17, 17, 17, 17, 30],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'F' => [31, 16, 16, 30, 16, 16, 16],
+        'G' => [14, 17, 16, 23, 17, 17, 15],
+        'I' => [14, 4, 4, 4, 4, 4, 14],
+        'J' => [7, 2, 2, 2, 18, 18, 12],
+        'K' => [17, 18, 20, 24, 20, 18, 17],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'M' => [17, 27, 21, 21, 17, 17, 17],
+        'N' => [17, 25, 21, 19, 17, 17, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        'S' => [15, 16, 16, 14, 1, 1, 30],
+        'T' => [31, 4, 4, 4, 4, 4, 4],
+        'U' => [17, 17, 17, 17, 17, 17, 14],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'Y' => [17, 17, 10, 4, 4, 4, 4],
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '=' => [0, 0, 31, 0, 31, 0, 0],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        c if c.is_ascii_lowercase() => glyph(c.to_ascii_uppercase()),
         _ => [0; 7],
     }
 }
-fn label(c: &mut Coverage, b: Box2, s: &Settings) {
-    let text = format!(
-        "x:{} y:{}",
-        (b.x0 / s.scale[0]).round() as i32,
-        (b.y0 / s.scale[1]).round() as i32
-    );
-    let sx = s.text_scale * s.scale[0];
-    let sy = s.text_scale * s.scale[1];
-    let x = b.x0;
-    let y = b.y0 - s.text_offset * s.scale[1] - 7. * sy;
-    for (i, ch) in text.chars().enumerate() {
-        for (row, bits) in glyph(ch).iter().enumerate() {
-            for col in 0..5 {
-                if bits & (1 << (4 - col)) != 0 {
-                    let x0 = x + (i * 6 + col) as f32 * sx;
-                    let y0 = y + row as f32 * sy;
-                    c.rect(Box2 {
-                        x0,
-                        y0,
-                        x1: x0 + sx,
-                        y1: y0 + sy,
-                    });
+struct LabelLayout {
+    bounds: Box2,
+    region: Box2,
+    text: String,
+    index: usize,
+    raster: Option<Arc<LabelRaster>>,
+    rows: Vec<Vec<char>>,
+}
+fn label_padding(s: &Settings) -> [f32; 2] {
+    let outline = if s.typography.style == 1 {
+        s.typography.style_width
+    } else {
+        0.
+    };
+    let accent = if s.typography.decoration > 0 {
+        s.typography.style_width
+    } else {
+        0.
+    };
+    let pads = if s.text_background || s.typography.decoration > 0 {
+        s.text_padding
+    } else {
+        [0.; 2]
+    };
+    [
+        (pads[0] + outline + accent) * s.scale[0],
+        (pads[1]
+            + outline
+            + accent
+            + if s.typography.decoration == 4 {
+                12.
+            } else {
+                0.
+            })
+            * s.scale[1],
+    ]
+}
+fn visual_bounds(b: Box2, s: &Settings) -> Box2 {
+    let pads = label_padding(s);
+    Box2 {
+        x0: b.x0 - pads[0],
+        y0: b.y0 - pads[1],
+        x1: b.x1 + pads[0],
+        y1: b.y1 + pads[1],
+    }
+}
+fn padded(b: Box2, s: &Settings) -> Box2 {
+    Box2 {
+        x0: b.x0 - s.text_padding[0] * s.scale[0],
+        x1: b.x1 + s.text_padding[0] * s.scale[0],
+        y0: b.y0 - s.text_padding[1] * s.scale[1],
+        y1: b.y1 + s.text_padding[1] * s.scale[1],
+    }
+}
+fn intersects(a: Box2, b: Box2) -> bool {
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+}
+fn make_label(b: Box2, index: usize, text: &str, s: &Settings, w: usize, h: usize) -> LabelLayout {
+    let raster = s
+        .dynamic_labels
+        .get(index)
+        .cloned()
+        .or_else(|| s.custom_label.clone());
+    let text = if raster.is_some() {
+        String::new()
+    } else {
+        text.to_string()
+    };
+    let rows = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(|s| s.chars().collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let size = match &raster {
+        Some(label) => [
+            label.width as f32 * s.scale[0],
+            label.height as f32 * s.scale[1],
+        ],
+        None => [
+            ((columns as f32 * (6. + s.typography.tracking) - 1. - s.typography.tracking)
+                * s.text_scale
+                * s.scale[0])
+                .max(0.),
+            if columns == 0 {
+                0.
+            } else {
+                (7. + (rows.len() - 1) as f32 * 9.) * s.text_scale * s.scale[1]
+            },
+        ],
+    };
+    let mut bounds = crate::typography::place(b, size, s.scale, s.text_offset, &s.typography);
+    if s.typography.keep_in_frame {
+        bounds = crate::typography::inset_frame(bounds, [w, h], label_padding(s));
+    }
+    LabelLayout {
+        bounds,
+        region: b,
+        text,
+        index,
+        raster,
+        rows,
+    }
+}
+fn glyph_alpha(l: &LabelLayout, s: &Settings, x: f32, y: f32) -> f32 {
+    if x < l.bounds.x0 || x >= l.bounds.x1 || y < l.bounds.y0 || y >= l.bounds.y1 {
+        return 0.;
+    }
+    if let Some(raster) = &l.raster {
+        let xx = ((x - l.bounds.x0) / s.scale[0]).floor() as usize;
+        let yy = ((y - l.bounds.y0) / s.scale[1]).floor() as usize;
+        return raster
+            .alpha
+            .get(yy * raster.width + xx)
+            .filter(|_| xx < raster.width && yy < raster.height)
+            .map_or(0., |a| *a as f32 / 255.);
+    }
+    let fx = (x - l.bounds.x0) / (s.text_scale * s.scale[0]);
+    let fy = (y - l.bounds.y0) / (s.text_scale * s.scale[1]);
+    let advance = 6. + s.typography.tracking;
+    let index = (fx / advance).floor() as usize;
+    let col = (fx - index as f32 * advance).floor() as usize;
+    let line = (fy / 9.).floor() as usize;
+    let row = (fy - line as f32 * 9.).floor() as usize;
+    if col >= 5 || row >= 7 {
+        return 0.;
+    }
+    let bits = l
+        .rows
+        .get(line)
+        .and_then(|line| line.get(index))
+        .map_or([0; 7], |c| glyph(*c));
+    f32::from(u8::from(bits[row] & (1 << (4 - col)) != 0))
+}
+fn draw_label(c: &mut Coverage, l: &LabelLayout, s: &Settings) {
+    if l.bounds.x0 >= l.bounds.x1 || l.bounds.y0 >= l.bounds.y1 {
+        return;
+    }
+    if s.typography.style == 0 {
+        if l.raster.is_some() {
+            c.region(l.bounds, |x, y| glyph_alpha(l, s, x, y));
+            return;
+        }
+        let sx = s.text_scale * s.scale[0];
+        let sy = s.text_scale * s.scale[1];
+        for (line, text) in l.rows.iter().enumerate() {
+            for (i, ch) in text.iter().enumerate() {
+                for (row, bits) in glyph(*ch).iter().enumerate() {
+                    for col in 0..5 {
+                        if bits & (1 << (4 - col)) != 0 {
+                            let x0 = l.bounds.x0
+                                + (i as f32 * (6. + s.typography.tracking) + col as f32) * sx;
+                            let y0 = l.bounds.y0 + (line * 9 + row) as f32 * sy;
+                            c.rect(Box2 {
+                                x0,
+                                y0,
+                                x1: x0 + sx,
+                                y1: y0 + sy,
+                            });
+                        }
+                    }
                 }
+            }
+        }
+        return;
+    }
+    let radius = s.typography.style_width;
+    let bounds = if s.typography.style == 1 {
+        Box2 {
+            x0: l.bounds.x0 - radius * s.scale[0],
+            y0: l.bounds.y0 - radius * s.scale[1],
+            x1: l.bounds.x1 + radius * s.scale[0],
+            y1: l.bounds.y1 + radius * s.scale[1],
+        }
+    } else {
+        l.bounds
+    };
+    c.region(bounds, |x, y| match s.typography.style {
+        1 => {
+            let mut outer = glyph_alpha(l, s, x, y);
+            for [dx, dy] in [
+                [1., 0.],
+                [-1., 0.],
+                [0., 1.],
+                [0., -1.],
+                [0.707, 0.707],
+                [-0.707, 0.707],
+                [0.707, -0.707],
+                [-0.707, -0.707],
+            ] {
+                outer = outer.max(glyph_alpha(
+                    l,
+                    s,
+                    x + dx * radius * s.scale[0],
+                    y + dy * radius * s.scale[1],
+                ));
+            }
+            (outer - glyph_alpha(l, s, x, y)).max(0.)
+        }
+        2 => {
+            let pitch = s.text_scale.max(1.);
+            let fx = (x - l.bounds.x0) / s.scale[0];
+            let fy = (y - l.bounds.y0) / s.scale[1];
+            let cx = (fx / pitch).floor() * pitch + pitch * 0.5;
+            let cy = (fy / pitch).floor() * pitch + pitch * 0.5;
+            let alpha = glyph_alpha(
+                l,
+                s,
+                l.bounds.x0 + cx * s.scale[0],
+                l.bounds.y0 + cy * s.scale[1],
+            );
+            let r = pitch * (0.3 + 0.08 * radius).min(0.49);
+            alpha
+                * (0.5 + (r - (fx - cx).hypot(fy - cy)) * s.scale[0].min(s.scale[1])).clamp(0., 1.)
+        }
+        _ => {
+            let period = (2. * s.text_scale).max(2.);
+            let row = ((y - l.bounds.y0) / s.scale[1]).rem_euclid(period);
+            glyph_alpha(l, s, x, y) * if row < period * 0.5 { 1. } else { 0.15 }
+        }
+    });
+}
+fn decoration(c: &mut Coverage, l: &LabelLayout, s: &Settings) {
+    if s.typography.decoration == 0 || l.bounds.x0 >= l.bounds.x1 || l.bounds.y0 >= l.bounds.y1 {
+        return;
+    }
+    let b = padded(l.bounds, s);
+    let unit = (s.scale[0] + s.scale[1]) * 0.5;
+    let stroke = s.typography.style_width * unit;
+    match s.typography.decoration {
+        1 => {
+            let length = (6. * s.text_scale * unit).min((b.x1 - b.x0).min(b.y1 - b.y0) * 0.4);
+            for (x, y, dx, dy) in [
+                (b.x0, b.y0, 1., 1.),
+                (b.x1, b.y0, -1., 1.),
+                (b.x0, b.y1, 1., -1.),
+                (b.x1, b.y1, -1., -1.),
+            ] {
+                c.segment([x, y], [x + dx * length, y], stroke, None);
+                c.segment([x, y], [x, y + dy * length], stroke, None);
+            }
+        }
+        2 => c.segment([b.x0, b.y1], [b.x1, b.y1], stroke, None),
+        3 => {
+            let a = l.region.center();
+            let center = [(b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5];
+            let edge = [if a[0] < center[0] { b.x0 } else { b.x1 }, center[1]];
+            c.segment(a, [a[0], edge[1]], stroke, None);
+            c.segment([a[0], edge[1]], edge, stroke, None);
+        }
+        _ => {
+            // Geometry-derived data bars, stable for identical readouts and frame order.
+            let mut hash = (l.index as u32).wrapping_add(0x9e3779b9);
+            for byte in l.text.bytes() {
+                hash = (hash ^ u32::from(byte)).wrapping_mul(16777619);
+            }
+            for n in 0..16 {
+                let x = b.x0 + (b.x1 - b.x0) * n as f32 / 16.;
+                let height = (2. + ((hash >> (n % 16)) & 7) as f32) * unit;
+                c.segment(
+                    [x, b.y1 + 2. * unit],
+                    [x, b.y1 + 2. * unit + height],
+                    stroke,
+                    None,
+                );
             }
         }
     }
@@ -552,14 +1029,45 @@ pub fn render(
     s: &Settings,
     mut cb: impl FnMut() -> bool,
 ) -> Result<Output, RenderError> {
-    let m = mask(input, w, h, s, &mut cb)?;
-    let boxes = detect(&m, w, h, s.quality, &mut cb)?;
+    let analysis = crate::analysis::analyze(input, w, h, s, &mut cb)?;
+    render_prepared(input, w, h, s, &analysis, cb)
+}
+pub fn render_prepared(
+    input: &[Pixel],
+    w: usize,
+    h: usize,
+    s: &Settings,
+    analysis: &crate::analysis::Analysis,
+    mut cb: impl FnMut() -> bool,
+) -> Result<Output, RenderError> {
+    s.validate()?;
+    if w.checked_mul(h) != Some(input.len())
+        || analysis.dimensions != [w, h]
+        || analysis.detected.len() != analysis.stable.len()
+        || analysis.stable.len() != analysis.texts.len()
+        || analysis
+            .mask
+            .as_ref()
+            .is_some_and(|m| m.len() != input.len())
+        || s.show_mask && !s.alpha_layer && analysis.mask.is_none()
+    {
+        return Err(RenderError::Dimensions);
+    }
+    let stable = &analysis.stable;
+    let boxes = if s.stabilization.enabled && s.stabilization.scope == 2 {
+        stable.clone()
+    } else {
+        analysis.detected.clone()
+    };
     let mut out = zeros::<Pixel>(input.len())?;
     for (i, p) in out.iter_mut().enumerate() {
         *p = if s.alpha_layer {
             [0.; 4]
         } else if s.show_mask {
-            let v = m[i] as f32;
+            let v = analysis
+                .mask
+                .as_ref()
+                .expect("mask requested and validated")[i] as f32;
             [v, v, v, 1.]
         } else {
             input[i]
@@ -567,13 +1075,93 @@ pub fn render(
     }
     let mut c = Coverage::new(w, h)?;
     let scale = (s.scale[0] + s.scale[1]) * 0.5;
-    if s.boxes {
-        for b in &boxes {
+    if s.motion.trails && s.motion.opacity > 0. && s.motion.width > 0. {
+        for age in (1..=s.motion.frames).rev() {
             checkpoint(&mut cb)?;
-            c.rect(*b);
+            for (index, track) in analysis.tracks.iter().enumerate() {
+                if let Some(pair) = track.boxes.get(age - 1..=age) {
+                    let a = if age == 1 && s.stabilization.enabled && s.stabilization.scope >= 1 {
+                        stable[index].center()
+                    } else {
+                        pair[0].center()
+                    };
+                    let b = pair[1].center();
+                    if s.motion.style != 2 {
+                        c.segment(
+                            a,
+                            b,
+                            s.motion.width * scale,
+                            if s.motion.style == 1 {
+                                Some((6. * scale, 4. * scale, 0.))
+                            } else {
+                                None
+                            },
+                        );
+                    }
+                    if s.motion.style == 2 {
+                        let r = s.motion.width * scale;
+                        c.region(
+                            Box2 {
+                                x0: b[0] - r - 1.,
+                                y0: b[1] - r - 1.,
+                                x1: b[0] + r + 1.,
+                                y1: b[1] + r + 1.,
+                            },
+                            |x, y| (r + 0.5 - (x - b[0]).hypot(y - b[1])).clamp(0., 1.),
+                        );
+                    }
+                }
+            }
+            let fade =
+                ((s.motion.frames - age + 1) as f32 / s.motion.frames as f32).powf(s.motion.fade);
+            c.composite(&mut out, s.motion.color, s.motion.opacity * fade);
+            c.clear();
         }
-        c.composite(&mut out, s.fill, s.fill_opacity);
+    }
+    if s.motion.vectors {
+        for (index, track) in analysis.tracks.iter().enumerate() {
+            checkpoint(&mut cb)?;
+            if let Some(v) = track.velocity(s.scale, s.interval, s.motion.frames) {
+                let a = if s.stabilization.enabled && s.stabilization.scope >= 1 {
+                    stable[index].center()
+                } else {
+                    track.boxes[0].center()
+                };
+                let dx = v[0] * s.motion.vector_scale * s.scale[0];
+                let dy = v[1] * s.motion.vector_scale * s.scale[1];
+                let len = dx.hypot(dy);
+                if len > 0.01 {
+                    let limit = (2000. * scale / len).min(1.);
+                    let b = [a[0] + dx * limit, a[1] + dy * limit];
+                    c.segment(a, b, s.motion.width * scale, None);
+                    let angle = dy.atan2(dx);
+                    let size = (8. * scale).min(len * 0.4);
+                    for turn in [-0.5f32, 0.5] {
+                        c.segment(
+                            b,
+                            [
+                                b[0] - size * (angle + turn).cos(),
+                                b[1] - size * (angle + turn).sin(),
+                            ],
+                            s.motion.width * scale,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        c.composite(&mut out, s.motion.color, s.motion.opacity);
         c.clear();
+    }
+    if s.boxes {
+        if s.fill_opacity > 0. && s.fill[3] > 0. {
+            for b in &boxes {
+                checkpoint(&mut cb)?;
+                c.rect(*b);
+            }
+            c.composite(&mut out, s.fill, s.fill_opacity);
+            c.clear();
+        }
         for b in &boxes {
             checkpoint(&mut cb)?;
             let r = s.border_width * scale;
@@ -614,7 +1202,12 @@ pub fn render(
         c.clear();
     }
     if s.markers {
-        for b in &boxes {
+        let marker_boxes = if s.stabilization.enabled && s.stabilization.scope >= 1 {
+            stable
+        } else {
+            &boxes
+        };
+        for b in marker_boxes {
             checkpoint(&mut cb)?;
             let p = b.center();
             let size = s.marker_size * scale;
@@ -656,12 +1249,77 @@ pub fn render(
         c.composite(&mut out, s.marker_color, 1.);
         c.clear();
     }
-    if s.text {
-        for b in &boxes {
+    if s.text && s.typography.opacity > 0. {
+        let mut layouts = Vec::new();
+        for (index, b) in stable.iter().take(s.typography.max_labels).enumerate() {
             checkpoint(&mut cb)?;
-            label(&mut c, *b, s);
+            let mut layout = make_label(*b, index, &analysis.texts[index], s, w, h);
+            if s.typography.avoid_overlap {
+                let initial = layout.bounds;
+                let stride = (initial.y1 - initial.y0)
+                    + 2. * s.text_padding[1] * s.scale[1]
+                    + 2. * s.scale[1];
+                for trial in 0..17 {
+                    let shift = if trial == 0 {
+                        0.
+                    } else {
+                        ((trial + 1) / 2) as f32 * stride * if trial % 2 == 1 { -1. } else { 1. }
+                    };
+                    let mut candidate = Box2 {
+                        y0: initial.y0 + shift,
+                        y1: initial.y1 + shift,
+                        ..initial
+                    };
+                    if s.typography.keep_in_frame {
+                        candidate =
+                            crate::typography::inset_frame(candidate, [w, h], label_padding(s));
+                    }
+                    layout.bounds = candidate;
+                    if !layouts.iter().any(|other: &LabelLayout| {
+                        intersects(
+                            visual_bounds(layout.bounds, s),
+                            visual_bounds(other.bounds, s),
+                        )
+                    }) {
+                        break;
+                    }
+                    layout.bounds = initial;
+                }
+            }
+            layouts.push(layout);
         }
-        c.composite(&mut out, s.text_color, 1.);
+        if s.text_background {
+            for layout in &layouts {
+                checkpoint(&mut cb)?;
+                let bounds = padded(layout.bounds, s);
+                if layout.bounds.x0 >= layout.bounds.x1 || layout.bounds.y0 >= layout.bounds.y1 {
+                    continue;
+                }
+                let cx = (bounds.x0 + bounds.x1) * 0.5;
+                let cy = (bounds.y0 + bounds.y1) * 0.5;
+                let hx = (bounds.x1 - bounds.x0) * 0.5 / s.scale[0];
+                let hy = (bounds.y1 - bounds.y0) * 0.5 / s.scale[1];
+                let radius = s.text_radius.min(hx).min(hy);
+                c.region(bounds, |x, y| {
+                    let qx = ((x - cx) / s.scale[0]).abs() - hx + radius;
+                    let qy = ((y - cy) / s.scale[1]).abs() - hy + radius;
+                    let distance = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - radius;
+                    (0.5 - distance * s.scale[0].min(s.scale[1])).clamp(0., 1.)
+                });
+            }
+            c.composite(
+                &mut out,
+                s.text_background_color,
+                s.text_background_opacity * s.typography.opacity,
+            );
+            c.clear();
+        }
+        for layout in &layouts {
+            checkpoint(&mut cb)?;
+            draw_label(&mut c, layout, s);
+            decoration(&mut c, layout, s);
+        }
+        c.composite(&mut out, s.text_color, s.typography.opacity);
     }
     checkpoint(&mut cb)?;
     Ok(Output { pixels: out, boxes })

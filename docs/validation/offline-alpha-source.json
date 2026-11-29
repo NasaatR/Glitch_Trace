@@ -1,0 +1,32 @@
+{
+  "source_hashes": {
+    "src/core.rs": {
+      "sha256": "ae98ce1107567d6e2daa6fa7b388de965be32f7963f1a00c5c0c66cd82523bcc",
+      "changed_lines": 24
+    },
+    "tests/render.rs": {
+      "sha256": "1dbb7fdcbf2fa14adaabc4184bb8208b645d71a383a1e098eb29d2be12f96ea0",
+      "changed_lines": 69
+    },
+    "docs/HOST_CHECKS.md": {
+      "sha256": "26f0863578be9b6e6f13f15251afe0d6e50b02f79494ea3083e853069c90af81",
+      "changed_lines": 16
+    },
+    "PROJECT_STATE.md": {
+      "sha256": "b681fb201b5da6b39d35699e19c3324280e1e6c34210e2bf04b2e049faa2af3e",
+      "changed_lines": 54
+    },
+    "docs/HANDOFF_LOG.md": {
+      "sha256": "6cbc7172770ad571403c2a6291bd70444b279ea75dddb7d6b85ee74ffabf372f",
+      "changed_lines": 32
+    }
+  },
+  "checks": {
+    "format": "not run",
+    "rust_tests": "not run",
+    "clippy": "not run",
+    "release_build": "not run",
+    "windows_installer": "not built",
+    "after_effects": "not run"
+  }
+}

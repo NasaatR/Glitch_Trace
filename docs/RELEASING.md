@@ -1,6 +1,72 @@
 # Build and release handoff
 
-## Current released mapping (verify again before changing it)
+## Current v4.6 mapping
+
+Cargo 4.6.0 drives v4.6, PiPL 4.6.0 Release build 0, Windows 4.6.0.0,
+Inno 4.6.0 and GlitchTrace_v4.6 prefix. Issued bytes are immutable.
+133 issued Params names/ordinals remain; one BakeExport command is appended.
+83 mapped setting values, common factory, arbitrary schemas, AppId and updater
+recovery are retained. Renderer remains CPU; GPU/MFR host gates remain open.
+
+Track Animation adds full-range CSV/JSON/JSX and repairs contested associations.
+Both build routes require Node for tools/check-es3.cjs (bundled Acorn 8.15.0,
+ES3/script/allowReserved=never plus AST check), and execute the production fixture
+plus Node contracts. This is build-time only; installers require no Node/Rust.
+Syntax and cross-linking are separate from actual AE/Windows execution.
+Normal delivery: installer only unless the user asks for other files. Save source
+through B-owned recovery at meaningful milestones; full handback only on request.
+No shared-folder retries/authentication; follow Account B playbook 1.3.0.
+
+## Historical v4.2 mapping
+
+v4.2 / 4.2.0 added typography/quick looks and bounded smoothing. 69 Linux tests,
+9 neutral CPU comparisons and actual native cross-build/package checks passed.
+New Windows/AE paths were unrun. Preserve its issued files, hashes and evidence.
+
+## Historical v4.1 mapping
+
+v4.1 / 4.1.0 set the common user-supplied factory preset and added named presets,
+clipboard paste/common reset and 32-entry masks. 53 Linux tests and nine CPU
+comparisons passed; actual cross-linked AEX/setup were packaged and saved with
+all source identities. Windows/AE new paths remained unrun. Preserve issued bytes.
+
+## Historical v4 mapping
+
+v4 / 4.0.0 introduced Copy Current Settings, explicit Save/Apply/Clear My Default,
+UI regrouping and an 8-entry/8 MB mask cache. Actual v4 AEX/setup were built and
+inspected; Windows/AE acceptance remained open. Source persisted individually;
+product-file persistence was blocked by quota in that turn. v4.1 adds the named
+manager and leaves old MyDefault.json intact for import. Keep issued v4 bytes.
+
+## Historical v3 mapping
+
+v3 / Cargo 3.0.0 / PiPL Release 3.0.0 / Windows 3.0.0.0. Fixed the installer's
+loadable backup duplication. User reports downloaded/installed/working. Keep its
+exact bytes unchanged. Review and package hashes remain historical evidence.
+
+## Historical v2 mapping
+
+Public v2 / Cargo 2.0.0 / PiPL 2.0.0 Release build 0 / Windows 2.0.0.0.
+CPU Gaussian/overlay optimizations and simple naming introduced; see v2-review
+and v2-performance.json. Issued bytes are retained despite the known installer
+backup bug. v3 fixes it; do not silently replace v2 assets.
+
+## Historical local Preview 2 mapping
+
+Cargo 1.0.0-preview.2; PiPL 1.0.0 Develop build 2; About 1.0 Preview 2; Inno
+AppVersion 1.0.0.2. Cross-build output prefix: GlitchTrace_v1.0-preview.2_windows-x64.
+`tools/Build-Cross.py` produces a real GNU Windows DLL and a standalone x64 setup
+without Wine/GitHub. It retains installation path/backups and leaves existing
+Inno registration unchanged. Clean standalone installs have a local removal helper,
+not an Apps entry. The native Windows/Inno pipeline remains an alternative.
+
+Current checks/limits are in the package BUILD_REPORT and preview2-review.md.
+A cross-compiled installer is not an executed Windows installer. Windows/AE/UI/
+project-migration checks remain open. Do not overwrite any delivered Preview 2
+assets with a later MSVC/Inno/different-source rebuild; choose the next version.
+No public Preview 2 release was made in the receiving account.
+
+## Historical issued Preview 1 mapping
 
 | Surface | Preview 1 value / location |
 |---|---|

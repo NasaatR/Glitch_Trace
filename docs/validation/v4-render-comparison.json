@@ -1,0 +1,55 @@
+{
+  "current": "v4 Arc mask/cache plumbing",
+  "environment": "Linux pure CPU; not AE/GDI execution",
+  "previous": "issued v3 source core",
+  "scenarios": [
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "c5d7e191fb42af61",
+      "regions": 6,
+      "scenario": 0
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "de8ec336ba1c0017",
+      "regions": 22,
+      "scenario": 1
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "5a696dc7562b9f80",
+      "regions": 6,
+      "scenario": 2
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "d05d41bcaaf19bbd",
+      "regions": 22,
+      "scenario": 3
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "f5c46cb590f763e5",
+      "regions": 6,
+      "scenario": 4
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "dc3bd08ec9995425",
+      "regions": 22,
+      "scenario": 5
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "3d9c6ffa856d6dd2",
+      "regions": 6,
+      "scenario": 6
+    },
+    {
+      "exact_match": true,
+      "pixel_hash_fnv64": "87887a01f438b9b0",
+      "regions": 22,
+      "scenario": 7
+    }
+  ]
+}

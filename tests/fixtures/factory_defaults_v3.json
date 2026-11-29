@@ -1,0 +1,170 @@
+{
+  "KeyColor": {
+    "type": "color",
+    "contract": "[0,255,0]"
+  },
+  "Threshold": {
+    "type": "float",
+    "contract": "0.,100.,10."
+  },
+  "ShowMask": {
+    "type": "check",
+    "contract": "false"
+  },
+  "Blur": {
+    "type": "float",
+    "contract": "0.,100.,0."
+  },
+  "Alpha": {
+    "type": "check",
+    "contract": "false"
+  },
+  "Quality": {
+    "type": "popup",
+    "contract": "&[\"Extreme\",\"High\",\"Standard\",\"Medium\",\"Low\",\"Draft\"],3"
+  },
+  "Boxes": {
+    "type": "check",
+    "contract": "true"
+  },
+  "BorderColor": {
+    "type": "color",
+    "contract": "[255;3]"
+  },
+  "BorderWidth": {
+    "type": "float",
+    "contract": "0.,100.,1."
+  },
+  "FillColor": {
+    "type": "color",
+    "contract": "[0;3]"
+  },
+  "FillOpacity": {
+    "type": "float",
+    "contract": "0.,100.,0."
+  },
+  "BoxGaps": {
+    "type": "check",
+    "contract": "false"
+  },
+  "BoxGapSize": {
+    "type": "float",
+    "contract": "0.,100.,20."
+  },
+  "Text": {
+    "type": "check",
+    "contract": "true"
+  },
+  "TextColor": {
+    "type": "color",
+    "contract": "[255;3]"
+  },
+  "TextScale": {
+    "type": "float",
+    "contract": "0.1,20.,1."
+  },
+  "TextOffset": {
+    "type": "float",
+    "contract": "-1000.,1000.,4."
+  },
+  "Markers": {
+    "type": "check",
+    "contract": "true"
+  },
+  "MarkerType": {
+    "type": "popup",
+    "contract": "&[\"Dot\",\"Plus\",\"Cross\"],2"
+  },
+  "MarkerColor": {
+    "type": "color",
+    "contract": "[255;3]"
+  },
+  "MarkerSize": {
+    "type": "float",
+    "contract": "0.,1000.,8."
+  },
+  "MarkerWidth": {
+    "type": "float",
+    "contract": "0.,100.,1."
+  },
+  "Lines": {
+    "type": "check",
+    "contract": "true"
+  },
+  "LineColor": {
+    "type": "color",
+    "contract": "[255;3]"
+  },
+  "LineOpacity": {
+    "type": "float",
+    "contract": "0.,100.,100."
+  },
+  "LineWidth": {
+    "type": "float",
+    "contract": "0.,100.,1."
+  },
+  "Curvature": {
+    "type": "float",
+    "contract": "-1.,1.,0.5"
+  },
+  "Dashed": {
+    "type": "check",
+    "contract": "false"
+  },
+  "DashLength": {
+    "type": "float",
+    "contract": "0.,1000.,10."
+  },
+  "GapLength": {
+    "type": "float",
+    "contract": "0.,1000.,5."
+  },
+  "Arrows": {
+    "type": "check",
+    "contract": "false"
+  },
+  "ArrowSize": {
+    "type": "float",
+    "contract": "0.,1000.,8."
+  },
+  "ArrowAngle": {
+    "type": "float",
+    "contract": "1.,89.,30."
+  },
+  "ArrowPosition": {
+    "type": "float",
+    "contract": "0.,100.,50."
+  },
+  "ArrowFilled": {
+    "type": "check",
+    "contract": "true"
+  },
+  "LabelMode": {
+    "type": "popup",
+    "contract": "&[\"Coordinates\",\"CustomText\"],1"
+  },
+  "LabelBackground": {
+    "type": "check",
+    "contract": "false"
+  },
+  "LabelBackgroundColor": {
+    "type": "color",
+    "contract": "[0;3]"
+  },
+  "LabelBackgroundOpacity": {
+    "type": "float",
+    "contract": "0.,100.,80."
+  },
+  "LabelPaddingX": {
+    "type": "float",
+    "contract": "0.,1000.,4."
+  },
+  "LabelPaddingY": {
+    "type": "float",
+    "contract": "0.,1000.,3."
+  },
+  "LabelRadius": {
+    "type": "float",
+    "contract": "0.,1000.,2."
+  }
+}

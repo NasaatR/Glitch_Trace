@@ -1,0 +1,3 @@
+after-effects-0.4.0
+License: Apache-2.0 OR BSD-3-Clause OR MIT OR Zlib
+Source: https://crates.io/crates/after-effects/0.4.0

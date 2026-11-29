@@ -1,0 +1,76 @@
+{
+  "comparison": "exact same explicit settings, complete premultiplied CPU output and bounds; not AE/reference comparison",
+  "dimensions": [
+    192,
+    128
+  ],
+  "new": "4.4.0",
+  "old": "4.3.0 frozen source",
+  "results": [
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "9ff4ef645a96df7d",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "legacy_explicit"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "730c0732ba082c14",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "blur8"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "7d7168ffd4440925",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "mask"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "fa3267e3d75f6715",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "alpha"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "b51ac513177bc7e5",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "dashes_arrows_fill"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "78599a6c6f96abc1",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "scaled_origin"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "da067df76d9ef50b",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "custom_text_background"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "7a6435cf6146806c",
+      "pixels_equal": true,
+      "regions": 14,
+      "scenario": "hdr_alpha"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "9ff4ef645a96df7d",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "user_factory_explicit"
+    }
+  ],
+  "old_core_sha256": "e86e1dba390080174cf8bdf649368852e03feef92687158f2b0a8e61a2272ed6",
+  "new_core_sha256": "e86e1dba390080174cf8bdf649368852e03feef92687158f2b0a8e61a2272ed6"
+}

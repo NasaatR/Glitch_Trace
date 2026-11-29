@@ -1,0 +1,7 @@
+{
+  "name": "acorn",
+  "version": "8.15.0",
+  "registry": "https://registry.npmjs.org/acorn/8.15.0",
+  "integrity": "sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg==",
+  "archive_sha256": "e46eae89bd9761f16d1d25563b837b55b4b78f3ece06ee0b9789cb2644f523b3"
+}

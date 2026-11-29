@@ -1,4 +1,4 @@
-name: Windows preview
+name: Windows validation
 on:
   push:
     branches: [main]
@@ -8,18 +8,15 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    permissions:
-      contents: write
     env:
       GLITCHTRACE_BUILD_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install Rust stable
+      - name: Install validated Rust toolchain
         shell: pwsh
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup component add clippy rustfmt
+          rustup toolchain install 1.99.1 --profile minimal --component clippy --component rustfmt
+          rustup default 1.99.1
       - name: Check request-only archive roundtrip
         run: python tests/test_handoff_pack.py
       - name: Prepare vendored dependency check
@@ -33,22 +30,15 @@ jobs:
         run: ./tools/Build-Windows.ps1 -Offline -RunInstallerChecks
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: GlitchTrace_v1.0-preview.1_windows-x64
+          name: GlitchTrace_v4.6-validation-${{ github.sha }}
           path: |
-            dist/*_setup.exe
-            dist/*_portable.zip
+            dist/*_Setup.exe
+            dist/*_Portable.zip
             dist/SHA256SUMS.txt
             dist/BUILD_REPORT.json
           if-no-files-found: error
-      - name: Publish first preview
+      - name: Record validation-only delivery
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0-preview.1 --json tagName *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host 'This release already exists; artifacts are retained on this run. Existing release assets are never overwritten.'
-            exit 0
-          }
-          gh release create v1.0-preview.1 dist/*_setup.exe dist/*_portable.zip dist/SHA256SUMS.txt --target '${{ github.sha }}' --title 'GlitchTrace 1.0 Preview 1' --notes-file docs/RELEASE_NOTES.md --prerelease
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host 'This validates the integrated source. Previously issued v4.6 GNU packages remain immutable.'
+          Write-Host 'MSVC outputs are CI validation artifacts, not a replacement v4.6 user release.'

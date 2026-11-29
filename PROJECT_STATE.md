@@ -1,16 +1,127 @@
 # GlitchTrace project state
 
+## Account A integration — 2026-11-29
+
+The owner returned complete Account B source and explicitly requested GitHub update.
+Input: GlitchTrace-source-20261129T025024Z-B-21b193541ab9.zip, SHA-256
+21b193541ab9a949226e332e1990a45e93da83f29326cf495951d2ce14e44644.
+All 3538 manifest file hashes passed before integration. Version remains 4.6.0.
+Canonical pre-integration main: d374160c0e6b58d8b74f5cb691933ce073464cfa;
+this matches the recorded source head of A's original offline kit. No later
+GitHub-only commits existed. The private starting ZIP is no longer local, so this
+is a reviewed source integration, not a claimed Git merge of B history.
+
+Connected mode is active: root OFFLINE_SESSION.json/private guidance/reference and
+vendor caches are not published. Canonical helpers absent from the export were
+retained, not treated as deletions. Returned runtime/assets/installer source was
+preserved byte-for-byte. Cargo registry provisioning and CI were adapted to the
+connected checkout. The retained synthetic example uses explicit legacy settings
+so the owner's new common factory default remains untouched.
+
+Local integrated checks: 120 Rust tests, formatting, clippy, parameter compatibility,
+version consistency, three request-only archive tests, 19 generated-JSX mock
+contracts, seven ES3 parser self-tests and five exact template/generated JSX gates.
+Windows validation is pending the integration's CI run; it is not AE execution.
+CI builds are clearly validation artifacts. Existing issued v4.6 GNU package bytes
+are not replaced/released as a different MSVC build under that version.
+
+Actual AE load/render, nine-Nulls-then-crash retest, source reference comparison,
+GPU/MFR and host acceptance remain OPEN. Next: reproduce that crash in the actual
+AE project before claiming the idle/EffectRef fixes resolved it. All B milestones,
+factory settings, saved parameter IDs and remaining work are retained below.
+See docs/validation/integration-2026-11-29.md for the integration record.
+
+
+## Explicit handback — 2026-11-29 (Account B)
+
+The owner requested full source/build/context for another account or AI to
+integrate with GitHub and continue. The outer START_HERE.md, AGENT_HANDOFF.md and
+BASELINE_AND_INTEGRATION.md are the current transfer entry points. Source comes
+from the exact saved v4.6 archive 6d1d7caa7346897ecf7af8390d8d44da5d68bd7f64a7c1b1c78a06b7597aaa51.
+Its entire manifest, all 76 vendored crates/3268 crate file hashes, matching issued
+setup/portable/AEX, embedded template and runtime fingerprint were freshly checked.
+Only this state, handoff log and OFFLINE_SESSION metadata change within project/;
+no native code or released product bytes change and no rebuild is needed.
+Account B v1.4.0 reference identity/version/scope was checked; private guidance
+stays outside public source. Do not retry the known blocked shared route/auth.
+No GitHub write/dispatch/fetch, publication or agent delegation occurred here.
+Actual Windows/AE acceptance, prior crash retest, GPU/MFR/reference remain OPEN.
+The original private source/reference kit is still absent, not deleted. Receiving
+account must reconcile current GitHub edits and its own authority before writing.
+
+## Current v4.6 — 2026-11-14 (Account B)
+
+Continuing the exact restored v4.5 checkpoint, source ZIP SHA256
+`d3079e660561376a43c5c6efb34ca256da5e5bca7d1568ea3a2c094c4d2058b2`.
+Latest owner instruction: installer-only normal delivery; full handback only on
+request. Do not retry Nasaat_Development shared writes or browser authentication.
+Use Account B 1.3.0 and DEVELOPMENT_PLAYBOOK_B_v1.3.0 (identity/scope checked);
+relevant 1.1–1.6,2,3,6.3–6.4,7–9.2 and bounded UX/owner preferences applied.
+No GitHub operations/agents/publication. Preserve all issued snapshots and builds.
+
+Implemented: full-range CSV/JSON/manual JSX through Track & Export Animation;
+composition-clock/range/lifetime metadata, cancellable streaming verified saves,
+borrowed minimal host serialization, candidate reuse and contested one-to-one
+association repair. The reproduced two-object/three-track regression is covered.
+All 133 issued Params names/ordinals remain; BakeExport is appended. All 83 mapped
+values and exact user common factory remain. Native ownership/idle-only mutation,
+old presets/fonts/Style Studio, renderer and installer identity stay unchanged.
+
+Final evidence: 120 Linux Rust tests, 19 generated-JSX Node contracts, 5 exact
+host-source ES3 checks, format and Linux/Windows clippy passed. Windows tests
+compiled; real Windows x64 AEX/setup linked, PE/PiPL/version/253-entry package
+verified. Real issued 4.5 -> 4.6 AEX duplicate-retirement/update/reinstall/uninstall
+filesystem simulation passed on Linux (not Windows installation execution).
+Runtime/build fingerprint: `0c65c139bf40b6178dc368fbfab637fab662840f9dcb93fa567ce456c30c16c1`.
+AEX SHA256: `3de07c8ef45ab2e4f8cce186be3d25d7c386cacb1f84267bedb88479d80af24e`.
+Setup SHA256: `6fce3bfce924733adc982635f3b1f855a8d9f4c759baf979780b3a0e94fc04db`.
+Detailed evidence is beside source in docs/validation and the matching BUILD_REPORT.
+The final build pipeline enforces Rust/native checks, production JSX contracts,
+Acorn 8.15.0 strict ES3 on the exact template/four generated scripts and PE/PiPL.
+Windows tests are compile-only in this Linux environment. Actual AE/Windows UI,
+installation execution and the reported post-Null crash retest remain OPEN.
+GPU/MFR/reference acceptance remains open. Source recovery is saved at milestones
+in B-owned storage; no source-return package is given unless requested.
+
+Next: actual AE retest of the user's nine-object project, full bake/export/Cancel/
+Undo/lifetimes/remap and old-project migration. Then explicit update-existing Null
+sets and path/ID review; keep artist edits and define partial recovery first.
+The original private reference/preferences kit is still absent, not deleted.
+
+## Previous v4.5 —2026-11-12
+
+Implemented native upstream-only full-range analysis on AEGP idle, animated
+input detection, rational comp clock, sparse deterministic IDs/prediction/area/
+overlap gates, every-frame or stride keys, gap/min-length options, appearance/
+death trims, progress/cancel and receipt/resource cleanup before script execution.
+Per-key transform mapping avoids whole-track searches; Undo/rollback remains.
+
+All124 issued Params names/ordinals preserved;9 appended Params and83 mapped
+values. New modules:tracking,win_tracking,win_progress. Common factory, core and
+updater source unchanged. Fonts/Style Studio preserved. GPU/MFR/reference parity
+and actual Windows/AE acceptance remain open. Bake IDs do not replace stateless
+visual label/trail IDs. Ambiguous merges/occlusion/cuts can still split identities.
+
+All146 saved v4.4.1 sources were recovered/hash-verified after execution resets.
+Early v4.5 WIP source was saved before final builds. Original private reference/
+preferences kit remains absent, not deleted. No agents/GitHub/public uploads or
+source-return archive. Next:actual AE full bake/Cancel/Undo/remap/transform check,
+including the user's prior correct-nine-Nulls-then-crash project. See TRACKING,
+HOST_CHECKS, BUILD_REPORT and v4.5-review; cross-build cannot establish host success.
+
+
 ## Goal and canonical source
 
 User requested an independently editable native effect matching the functionality
 of the supplied MyTracePlugin.aex, published as GlitchTrace in
-https://github.com/NasaatR/Glitch_Trace. Additional text/background features are
-explicitly deferred until the baseline. Existing repository is public; preserve
+https://github.com/NasaatR/Glitch_Trace. The current user authorizes adapting the internal work order to complete all
+requests; independent SmartFX/text/background work now proceeds before host
+baseline acceptance. All original parity/GPU/MFR goals remain in scope. Existing repository is public; preserve
 visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61bec579940bf74eb5daa.
 
 ## Sequential session handoff
 
-- Status: **ready for archive-only session**.
+- Status: **v4.6 full-range export and association repair; actual AE/crash retest open**.
 - Current route: originating account handles GitHub; receiving account works from a private archive without GitHub. One writer at a time.
 - Observed source head before this documentation handoff:
   aff2c833adb03ec35cc0a71ecb654b2e1822cfc7.
@@ -18,17 +129,16 @@ visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61
 - Coordination: keep source/state/logs durable. Receiving account makes a return ZIP only on explicit user request; no automatic handback exports.
 - Plan: docs/ROADMAP.md (M0-M5 baseline; M6 requested text/background; M7 expansion).
 - Inputs: docs/REFERENCE_INPUTS.md. Original AEX is not in GitHub; the private archive includes it, preferences, Playbook and released installers. Verify its digest. Host/build access is not transferred.
-- Release caution: docs/RELEASING.md. Current workflow is hardcoded to Preview 1;
-  a later code push does not automatically replace the public installer.
+- Release caution: docs/RELEASING.md. Current source maps v4.5; the public Preview 1 assets remain unchanged. No GitHub operation is performed here.
 
 ## Decisions
 
 - Independent implementation; no reference binary, shader/atlas extraction or
   aescripts licensing code in the repository.
 - Rust native AE effect via locked after-effects 0.4.0 / sys 0.4.0 and pipl 0.1.1.
-- CPU 8/16-bpc reference renderer first. No guessed GPU/MFR/SmartFX flags.
+- CPU 8/16/32-bpc SmartFX path now implemented; no GPU/MFR flags without their implementation/host acceptance.
 - New effect identity: Nasaat GlitchTrace, Effects > Nasaat > GlitchTrace.
-- Product 1.0 Preview 1 / native 1.0.0 development build 1 / Cargo 1.0.0-preview.1.
+- Current product: GlitchTrace v4.6 / Cargo 4.6.0 / Windows numeric 4.6.0.0 / PiPL 4.6.0 Release build 0. Cargo.toml drives display/package metadata. Old issued assets remain immutable; future fixes use 4.6.x and compatible features 4.7+, not an automatic major increment.
 - main push builds a Windows installer/portable ZIP and creates the first preview
   release only after checks. Published release assets are never overwritten.
 
@@ -36,11 +146,11 @@ visibility. Default branch: main. Initial repository base: eabdb4d9b5ee945801d61
 
 All exposed detection/box/text/marker/connection/arrow control groups, transparency,
 bounded region count, independent per-frame CPU detection, row-stride-aware AE
-8/16-bpc adapter, cancellation, in-effect report copying, external environment
+8/16/32-bpc adapter, SmartFX full-input/ROI mapping, custom Unicode labels, text backgrounds, cancellation, in-effect report copying, external environment
 report collector, Windows installer with binary backup, package/license checks,
 reference inventory and explicit parity matrix.
 
-## Verification and remaining acceptance
+## Historical Preview 1 verification and remaining baseline acceptance
 
 Nine synthetic renderer tests passed locally and on Windows. Windows native
 adapter passed clippy and release compilation. Actual PE exports/PiPL and Windows
@@ -82,14 +192,278 @@ The transfer's source files, private preferences/reference and package inventory
 are recorded in its own manifest, not published together to GitHub. The existing
 Preview 1 user release remains unchanged; this work adds build/handoff support.
 
+## Current receiving implementation and evidence
+
+Rust 1.99.1 and MinGW tools were obtained in the isolated build workspace; the
+previous "Rust unavailable" note below is historical. Cargo dependencies remain
+vendored/locked. `tools/Build-Cross.py` reproducibly runs format, Linux tests,
+Linux/Windows clippy, Windows test compilation, actual release link/PE/PiPL,
+license bundling, and standalone setup compilation. See its BUILD_REPORT.json
+and docs/validation/v4-review.md for current checks/limits; v2-performance.json
+records the retained CPU optimization evidence.
+
+New code: src/frame.rs (ROI/error precedence), host SmartFX/float path, Windows
+Unicode raster/dialog, project-stored LabelData schema 1, custom label/background
+core paths, cross resource encoder, standalone setup/file transaction and tests.
+Existing parameter enum names/order are preserved; all new parameters are appended.
+The pure core retains no host/UI/IO calls. Windows/GDI tests compile but cannot run
+here: Wine's server socket is prohibited. No developer Windows/AE execution
+occurred; the user did install v2 and provided AE's duplicate-effect warning.
+Global diagnostics are explicitly labeled process-wide; MFR remains disabled.
+
+The standalone setup preserves the shared installation path, backs up files and
+leaves any Inno registration/AppId untouched. Clean installs use a local removal
+helper rather than an Apps/Start entry. It embeds the actual new AEX and notices;
+no reference binary, extracted proprietary assets, SDK or credentials are included.
+No public release/remote operation or return/source archive was created.
+
+## Previous v2 improvement
+
+The user requested the next planned improvement, working alternative download
+links and simple version 2 naming instead of Preview suffixes. M3's available
+CPU-measurement step identified Gaussian blur and full-frame graphic composition
+as avoidable costs. v2 preserves the Gaussian kernel/order but uses contiguous
+row accumulation and bounded overlay clears/composition. It does not add GPU/MFR.
+Two before/after runs (five repetitions/scenario) retained identical full-output
+hashes/counts across 1080p/4K with blur off/8. Timings vary on the shared Linux
+host; these are not AE/reference performance claims. New tests cover 240 scalar
+mask cases and cancellation in both blur passes; inherited tests remain.
+
+Public v2 derives from native 2.0.0 in Cargo. A generated installer/version.iss,
+About/diagnostics, PiPL, Windows VERSIONINFO, EXE title and short output names are
+aligned. Old binaries are not renamed. Native Library file URLs and a product
+ZIP will be provided as alternatives to the previously failing sandbox EXE link.
+Only product installers/ZIP are created; no return/source archive is authorized.
+
+## Previous v3 correction
+
+The user installed v2 and supplied AE's exact duplicate warning: the active
+GlitchTrace.aex and our own Backups/GlitchTrace-.../GlitchTrace.aex both loaded
+from MediaCore. This was our installer regression, not an instruction to ask
+the user to delete files manually. No render/save result was supplied.
+
+v3 writes verified non-loadable recovery files outside Adobe in ProgramData;
+identifies old AEX copies by exact PE/PiPL match name; retires copies in standard
+MediaCore and installed AE plugin roots (including faulty Backups/staging);
+keeps other effects; skips identical payload files; stages on the target volume;
+rolls back completed replacements/retirements on reported IO errors. Native
+setup checks running Adobe hosts and excludes another setup instance. Custom
+plugin locations outside standard roots need separate inspection.
+
+32 Linux tests, format and Linux/Windows clippy passed; Windows test executables
+compiled; actual x64 AEX/diagnostics/setup built. Real v1/v2/v3 AEX identities
+were recognized, foreign reference rejected; actual v2/v3 bytes passed a Linux
+upgrade/repeat/removal simulation. This is not Windows/AE runtime acceptance.
+Optional Inno source was updated but not compiled/executed. Renderer code remains
+the optimized v2 implementation; native/version metadata advances to 3.0.0.
+
+Canonical deliverables are saved separately. Provide short workspace download
+copies through sandbox links to avoid an intermediate ChatGPT Library download
+page. Do not promise client-side download behavior that was not observed. No
+return/source archive is created. Preserve old binaries and history unchanged.
+
+## Previous v4 work — 2026-11-05
+
+User feedback: the native Library download links succeeded; v3 works. This is
+user-reported practical acceptance, without an enumerated AE/version/bit-depth
+matrix. Do not repeat failing direct sandbox links; deliver the same Library URL
+route for v4. No GitHub or full source-return ZIP was requested.
+
+Copy Current Settings captures all controls and raw custom text at the UI's
+current time as schema-1 JSON, without GDI/raster/context data. Explicit per-user
+Save/Apply/Clear My Default uses verified atomic same-directory file replacement
+under LOCALAPPDATA. Apply occurs only in USER_CHANGED_PARAM, flags every changed
+value and validates label size before modifying anything. Existing projects and
+factory Reset/new-instance defaults are not changed. Automatic application when
+adding a new effect is deliberately not implemented; don't imply otherwise.
+
+UI registration is reordered while all 57 issued names/disk hashes and 42 scalar
+factory contracts stay unchanged. Labels join Text; background/arrow subgroups
+are nested logically. Group-collapse support is declared in PiPL/runtime flags.
+No enum names or text schema were renamed. A frozen identity/default gate checks
+this compatibility independently of registration order.
+
+Custom-label masks are immutable Arc data, reused through a bounded 8-entry / 8 MB
+LRU. Disabled text and mask preview skip rasterization; no disk/clipboard IO runs
+on render paths. Old/new pure CPU output matches across eight synthetic cases,
+including blur/masks/alpha/dashes/arrows/custom text/background. Cache reuse and
+failure/eviction cases are tested. No AE timing or GPU/MFR speedup claim.
+
+The prior scratch toolchain/cache was unavailable, so source was restored from
+saved-file indices and the v3 product package. Missing unchanged clipboard and
+license-collector sources were reconstructed and checked; license notices were
+preserved from the issued v3 package for crates omitting license text. All exact
+76 locked dependencies were re-vendored and official Rust/MinGW tools restored.
+Current buildable source is persisted individually for continuation. Original
+archive-only reference/preferences and some handoff/research helpers are absent;
+never represent this incomplete archive recovery as an intentional file deletion.
+The Windows LoadLibrary helper was reconstructed for the native build route.
+
+## Previous v4.1 work — 2026-11-05
+
+The user supplies a complete schema-1 snapshot and explicitly requests it as the
+common factory default. It is bundled in assets/factory-default.json, used by core
+and Preset defaults and one shared 42-control native mapping. Ten native factory
+values change; old value fields/backfill and ranges/options remain. Factory Reset
+and new instances are intended to use it, independent of personal files. All 67
+issued Params names/indices/hashes are frozen; three new buttons append after them.
+
+Manage Presets: 64 named snapshots, immediate save/update/rename/duplicate/delete,
+16-step local Undo, copy/import and a pinned immutable common default. The selected
+effect changes only after modal Apply returns into USER_CHANGED_PARAM. Direct Paste
+and Restore use the same validated application path. Legacy v4 MyDefault imports
+without deleting it. User JSON is bounded/validated; writes are atomic/verified,
+OS-locked and guarded against stale windows. No-op saves skip IO/history.
+Native message handling ignores nested edit notifications before borrowing state.
+Text cache now holds 32 immutable entries under the same 8,000,000-byte maximum.
+No new dependencies, GPU/MFR flags or renderer math were added.
+
+53 Linux tests currently pass (including factory equality, preset lifecycle,
+concurrent/stale writes, lock release, no-op Undo and dialog-template structure).
+Final native pipeline/package hashes are recorded in v4.1-review/BUILD_REPORT.
+Windows dialog/clipboard, AE Undo and omitted-default migration remain unrun.
+The original private kit is still absent from this recovered workspace; this is
+not authorization or evidence of deletion. No source-return archive was requested.
+
+## Previous v4.2 work — 2026-11-05
+
+User requests text alignment/positions, procedural stylish variants, stabilization
+between frames, missing controls/convenience, continued improvements and proposals.
+Implemented neutral optional Typography/Stabilization groups and minimum component
+area. Registry maps all 64 native values; all 70 prior enum identities/indices stay
+fixed, with new controls/groups appended. Supplied v4.1 common JSON is unchanged.
+
+Text: 7 placements/3 alignments/XY, frame/overlap placement, max captions, 4 glyph
+styles/5 accents/7 data formats, precision/coordinate steps, custom fonts/Bold,
+opacity/thickness/tracking. Four virtual text-only looks in Manage Presets.
+Named/copy/paste paths include every new field; old schema-1 JSON defaults neutral.
+Changed-only application avoids rewriting matching values/custom text. UI disabling
+uses copies of provided raw parameters, never parameter checkout from UI updates.
+Narrower slider drag ranges retain old valid ranges. Cache keys include font/style.
+
+Temporal: explicit 1–4 historical layer checkouts using signed source step; each
+pre-render declares full prior bounds, smart render consumes/checks in one at a
+time and normalizes origins. Legacy path uses explicit checkout/checkin with error
+precedence. Current detection settings apply to every sample. Pure mutual-nearest
+association, distance/area guards and weighted bounds smooth labels, labels+markers
+or all graphics. No hidden history cache, extrapolated ghosts or persistent IDs.
+Extra inputs cost CPU/time; crossings can be ambiguous. Off by default preserves
+factory behavior. No new dependencies/GPU/MFR flags or reference-parity claim.
+
+Current checks: 69 Linux tests pass in the final pipeline; Windows target
+clippy passes, styled GDI tests compile-only. Nine neutral/default CPU comparisons
+match frozen v4.1 exactly. Six actual CPU-rendered style variants visually inspected.
+Final build/PE/PiPL/package hashes and executed counts live in v4.2-review/report.
+Missing original private kit remains an absence, not a deletion. No return archive.
+
+## Previous v4.3 work — 2026-11-05
+
+User requests templates, coordinate export, trails/speed, direct Label Content
+choices, easier Graphics Only, rechecking/optimization and thorough GPU research.
+They explicitly permit a phased GPU implementation. Current backend remains CPU;
+GPU_ROADMAP documents CUDA Driver API/AE/RTX 5090 integration/qualification.
+
+Implemented 12 direct modes (first two stable), independent template schema/text,
+13 bounded variables/precision/Unicode, one shared frame analysis and motion trace,
+1–16-frame fading trails/vectors/speed, CSV/JSON/AE Null current/recent export,
+source-clock calibration and composition timestamps. Template masks are bounded
+and shared; normal masks release after detection; invisible consumers skip history.
+Time content declares dynamic cache flags; others clear them. Exports never use
+another instance's last-frame state. Generated JSX maps layer points via toComp,
+bakes sorted keys, uses Undo and failure rollback. Time-remapped import is guarded.
+
+All 100 previous enum names/ordinals/disk IDs remain; original Alpha value moves
+into Detection. Output non-value raw group types/IDs stay present but invisible.
+76 scalar widgets share preset/default/application mapping; both arbitrary streams
+retain separate schemas and dispatch IDs. New fields default neutral in old JSON;
+common supplied asset stays exact. Older plugins can reject extended presets.
+
+86 Linux tests, format and Linux/Windows-target all-target clippy pass; Windows
+tests compile-only. Actual AEX/setup link and PE/PiPL pass; final hashes are in
+v4.3-review/BUILD_REPORT and V4_3_PACKAGE_CHECK. Actual v4.2 AEX upgrade simulation
+passes on Linux. Three actual CPU trail/template/vector renders were inspected.
+Nine neutral CPU comparisons match 4.2 exactly. Generated JSX passes seven Node
+contract cases; this is not AE execution. CPU benchmarks are recorded without
+an AE/GPU speedup claim. Original private kit is still absent, not deleted.
+No GitHub, external-drive upload or automatic return/source archive.
+
+## Previous v4.4 work — 2026-11-05
+
+User reports disabled font/Bold controls and cannot find/understand Null export.
+Root cause: UI model enabled font only for Custom/Template; procedural data used
+pixel glyphs. Implemented all-mode installed family selection/quick fonts/Bold,
+optional system data lettering, project arbitrary FontValue, preset persistence and
+exact font-family cache keys. Original common/default pixel output is retained.
+
+Implemented top-level Open Style Studio: compact native rounded dark modal window,
+six appearance pages, sliders/exact fields/color swatches, actual-core sample
+preview, debounced refresh, Apply/Cancel/Reset Look and font/text/template editors.
+Draft transactions avoid AE mutation before Apply. Picker callbacks release state
+borrows during nested modal message loops. Window/DPI/GDI execution is unrun.
+
+Top-level Create AE Nulls with top-level range selection uses explicit UI-thread
+AEGP scripting, registered only during GlobalSetup, persistent effect-layer/comp
+identities, shared coordinate sampler/import script, transformed/sorted baked keys,
+Undo and rollback. Current or recent window only; manual CSV/JSON/JSX remain.
+All 119 issued ordinals/names remain; 5 parameters append, 77 scalar controls and
+three distinct arbitrary streams. No GPU/MFR flag or source-return archive.
+
+Checks/counts/hashes: v4.4-review, BUILD_REPORT and V4_4_PACKAGE_CHECK. Roadmap active
+priorities include full-shot IDs, work-area export, speed coloring, Studio polish,
+CUDA backend/actual selector and original reference/HDR/MFR acceptance.
+
+## Previous v4.4.1 regression correction — 2026-11-05
+
+User supplies three AE screenshots: success "Created 9 GlitchTrace Nulls", then
+"Crash in progress" with last log RenderThreadExecutor 24 threads, then fatal
+0::42. Correct positions and subsequent crash are user-observed v4.4 acceptance/
+regression evidence. No dump/stack, full AE build or independent reproduction.
+Do not attribute the last log line to CPU/MFR as a proven cause.
+
+v4.4 scene changes ran synchronously inside USER_CHANGED_PARAM while the binding
+retained effect/global/parameter context. Replaced with one owned script job and
+AEGP idle execution; main-thread suite context is explicit, raw callbacks use
+shared Arc lifetimes/reentrancy guards, no effect/frame/parameter pointers retained.
+Shutdown cancels pending jobs; failed work is consumed and never auto-retried.
+Success modal removed; action status lives in diagnostics, failure reports once.
+Pinned execute_script also borrowed text after temporary locks and used generic
+MemHandle<u8> cleanup; bypassed for null/zero-safe raw result byte ownership,
+copy-while-locked and disposal on success/error. These are concrete unsafe paths;
+exact attribution to this crash is an inference pending actual AE retest.
+
+Core, parameter enum, common factory, coordinate DTO/import JSX, fonts/Studio and
+installer transaction code are byte-identical to v4.4. No new parameters or flags.
+Native build/queue/result memory/JSX checks and limits: v4.4.1-review/BUILD_REPORT.
+Scratch reset was recovered from V4_4_SAVED_FILES: all 141 indexed source hashes
+match before edits; 76 exact crates and official verified Rust/MinGW restored.
+Original private reference/preferences kit is still absent, not intentionally deleted.
+License collection now also handles standard versioned vendor directories.
+
 ## Next action
 
-Incoming archive session: read the outer START_HERE, preferences and OFFLINE_WORK; start ROADMAP M0 without requiring GitHub.
-Establish actual AE load/render on a saved synthetic/test project; fix the first
-blocking regression with the original error and environment captured. If host or
-reference access is absent, collect the dependent evidence while continuing
-independent baseline work. Then follow M1-M5 before declaring full fidelity; keep
-new text/background functionality deferred until the baseline or explicit user
-reprioritization. Record the result, release/checks and next step before handback.
-On resume inspect the current main head, this record and the exact successful
-workflow/release target before changing anything. Do not claim 100% parity.
+Run v4.5 HOST_CHECKS in actual Windows/AE,starting with the nine-region crash
+project. Verify full-range keys/lifetimes,Cancel/no changes,Undo/Redo,animated
+input detection,transforms/reversal/remap and shutdown. Capture AE version/dump/
+stack if the crash persists. Preserve issued files/source identities; no source-
+return archive without an explicit request.
+
+## Historical first receiving step: alpha source work before Rust installation
+
+- Read the supplied start/preferences/offline/plan documents; original AEX digest
+  matches REFERENCE_INPUTS exactly. No remote access was used.
+- Environment inspected: Linux x64; no cargo/rustc, Windows MSVC/Inno Setup or AE
+  available. This is not a Windows build or host test environment.
+- Fixed an inconsistency in the pure renderer's documented premultiplied-input
+  contract: color-distance comparison now divides positive-alpha RGB by alpha;
+  fully transparent hidden RGB is normalized to black for the distance blur and
+  excluded from detection. Source pixels/compositing and persisted controls are
+  unchanged. Opaque-input distance behavior is unchanged.
+- Added three Rust regression cases: opacity-independent key detection (including
+  8/16-bit alpha minima), semitransparent bounds/source preservation, and hidden
+  RGB invariance under blur. They have **not run** in this environment.
+- Python arithmetic reproduced the old formula's missed green pixels and the
+  corrected expected mask. See docs/validation/offline-alpha-math.json and
+  offline-alpha-review.md. This is supporting math, not a Rust/AE test result.
+- No new installer/AEX, product version, reference parity claim or return archive.
+  Existing released Preview 1 files are unchanged. Prior tests/build evidence
+  describes the prior source only; it does not validate this edit.

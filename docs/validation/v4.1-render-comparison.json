@@ -1,0 +1,74 @@
+{
+  "comparison": "exact same explicit settings, complete premultiplied CPU output and bounds; not AE/reference comparison",
+  "dimensions": [
+    192,
+    128
+  ],
+  "new": "4.1.0",
+  "old": "4.0.0 frozen source",
+  "results": [
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "4006e193f498d71a",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "legacy_explicit"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "0649a1aff11a1c37",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "blur8"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "adf1606fe6e723fc",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "mask"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "327a8740b2967805",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "alpha"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "21d9d545628fb4d1",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "dashes_arrows_fill"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "a5d7a3cec3a1bbab",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "scaled_origin"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "05c58644bffedaba",
+      "pixels_equal": true,
+      "regions": 2,
+      "scenario": "custom_text_background"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "97fb65c3567e8eec",
+      "pixels_equal": true,
+      "regions": 44,
+      "scenario": "hdr_alpha"
+    },
+    {
+      "boxes_equal": true,
+      "output_fnv1a64": "9ff4ef645a96df7d",
+      "pixels_equal": true,
+      "regions": 1,
+      "scenario": "user_factory_explicit"
+    }
+  ]
+}

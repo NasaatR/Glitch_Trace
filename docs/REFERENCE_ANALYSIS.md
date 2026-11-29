@@ -45,9 +45,9 @@ The input remains outside this repository. Its inventory is recorded in
 | Curves/dashes/arrows | Implemented | Polyline approximation vs original analytic shader; zero curvature is straight |
 | Transparent output | Implemented | Premultiplied-alpha synthetic tests; AE render still required |
 | Maximum region count | 512 | Original shader capacity; original CPU cap behavior unknown |
-| 8/16 bpc | Adapter implemented | Windows compilation; AE load/render still required |
+| 8/16/32 bpc | Adapter and CPU SmartFX implemented in Preview 2 | Windows target linked; core HDR/ROI tests pass; AE load/render still required |
 | OpenGL/GPU | Not implemented | CPU reference renderer, no acceleration parity claim |
-| 32 bpc / SmartFX / MFR | Not advertised | Known parity gap: reference PiPL declares SmartFX/float/MFR; not implemented/advertised here |
+| SmartFX / MFR | SmartFX/float implemented; MFR disabled | SmartFX AE gate open; MFR binding/global-state/concurrent-host audit not complete |
 | Temporal identity / motion tracking | Not implemented | Original tracking persistence not established |
 | License/activation/watermark | Not reproduced | Not required for this independent product's image-processing functions |
 | Project/preset migration | Not implemented | Independent match name and parameter IDs |
@@ -78,3 +78,7 @@ that dependency, not reconstructed from a guessed host ABI.
 Primary interfaces: [Adobe AE development](https://developer.adobe.com/after-effects/),
 [bindings](https://github.com/virtualritz/after-effects),
 [crate 0.4.0](https://docs.rs/after-effects/0.4.0/after_effects/).
+
+Preview 2 additionally implements independent custom Unicode/multiline labels and
+background fitting. These requested extensions are not claims about the original
+reference. Native editor/GDI, save/reopen and migration remain host-unverified.

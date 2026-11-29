@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "version": "3.0.0",
+  "environment": "Linux x86_64 filesystem simulation; no Windows/AE execution",
+  "old_aex_sha256": "be9629fc902007e24c8bf8de32251ee684d9a5acae51e5e2494dabc23d89fe62",
+  "new_aex_sha256": "fc771b096e660392f5e61c4dda1ff6033fc8fceef6e1954806f70bd003d2123e",
+  "real_aex_identity": {
+    "own_v1": true,
+    "own_v2": true,
+    "own_v3": true,
+    "foreign_reference": false
+  },
+  "layout": "standard MediaCore active AEX + reported Backups timestamp copy + stale stage copy + per-AE copy",
+  "result": {
+    "updated_files": 1,
+    "retired_copies": 3,
+    "active_aex_count": 1,
+    "verified_external_aex_bak_files": 4,
+    "reinstall_updated_files": 0,
+    "reinstall_retired_copies": 0,
+    "uninstall_preserves_recovery": true
+  },
+  "fault_injection": "Linux regression tests fail replacement and retirement; original files/copies restored and original error retained",
+  "runtime_guards": "compiled for Windows only; execution not run"
+}

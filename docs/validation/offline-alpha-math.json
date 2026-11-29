@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "checked_at_utc": "2026-11-04T18:56:06.056491+00:00",
+  "check_kind": "Python mathematical counterexample; not execution of Rust implementation",
+  "reference_sha256": "108bb818afc250c4076e24efbb297498e963b4ae97b00455ee2ca298dd5a4f7a",
+  "old_formula_mask": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "corrected_formula_expected_mask": [
+    1,
+    1,
+    1,
+    1,
+    0,
+    0
+  ],
+  "rust_tests": "not run: cargo/rustc unavailable",
+  "windows_build": "not run: Windows/MSVC/Inno Setup unavailable",
+  "after_effects": "not available",
+  "binary_release": "none; supplied Preview 1 remains unchanged"
+}

@@ -1,0 +1,240 @@
+{
+  "scope": "Pure Linux CPU benchmark, neutral features; not AE/GPU throughput. Two alternating rounds, three repetitions/case/round. Timings vary; no consistent speedup claim.",
+  "before": "frozen 4.2.0",
+  "after": "4.3.0",
+  "summary": [
+    {
+      "case": "1080p_sparse",
+      "before_ms": 26.9965,
+      "after_ms": 26.0625,
+      "after_over_before": 0.9654029226010779,
+      "output_hash": "ec4b117715335c8c"
+    },
+    {
+      "case": "1080p_blur8",
+      "before_ms": 33.186,
+      "after_ms": 32.194,
+      "after_over_before": 0.9701078768155247,
+      "output_hash": "54a5d636bb27c0c1"
+    },
+    {
+      "case": "4k_sparse",
+      "before_ms": 125.7765,
+      "after_ms": 121.94550000000001,
+      "after_over_before": 0.9695412100034586,
+      "output_hash": "e22afdf51e5198e0"
+    },
+    {
+      "case": "4k_blur8",
+      "before_ms": 220.0755,
+      "after_ms": 184.52800000000002,
+      "after_over_before": 0.8384758866843425,
+      "output_hash": "00134a8bfece6dda"
+    }
+  ],
+  "runs": [
+    {
+      "version": "4.2",
+      "round": 1,
+      "cases": [
+        {
+          "case": "1080p_sparse",
+          "width": 1920,
+          "height": 1080,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 11.581,
+          "render_median_ms": 28.489,
+          "regions": 15,
+          "output_hash": "ec4b117715335c8c"
+        },
+        {
+          "case": "1080p_blur8",
+          "width": 1920,
+          "height": 1080,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 20.14,
+          "render_median_ms": 34.789,
+          "regions": 15,
+          "output_hash": "54a5d636bb27c0c1"
+        },
+        {
+          "case": "4k_sparse",
+          "width": 3840,
+          "height": 2160,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 38.737,
+          "render_median_ms": 127.581,
+          "regions": 15,
+          "output_hash": "e22afdf51e5198e0"
+        },
+        {
+          "case": "4k_blur8",
+          "width": 3840,
+          "height": 2160,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 100.016,
+          "render_median_ms": 246.506,
+          "regions": 15,
+          "output_hash": "00134a8bfece6dda"
+        }
+      ]
+    },
+    {
+      "version": "4.3",
+      "round": 1,
+      "cases": [
+        {
+          "case": "1080p_sparse",
+          "width": 1920,
+          "height": 1080,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 10.259,
+          "render_median_ms": 24.222,
+          "regions": 15,
+          "output_hash": "ec4b117715335c8c"
+        },
+        {
+          "case": "1080p_blur8",
+          "width": 1920,
+          "height": 1080,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 17.653,
+          "render_median_ms": 32.431,
+          "regions": 15,
+          "output_hash": "54a5d636bb27c0c1"
+        },
+        {
+          "case": "4k_sparse",
+          "width": 3840,
+          "height": 2160,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 43.368,
+          "render_median_ms": 120.349,
+          "regions": 15,
+          "output_hash": "e22afdf51e5198e0"
+        },
+        {
+          "case": "4k_blur8",
+          "width": 3840,
+          "height": 2160,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 89.581,
+          "render_median_ms": 188.31,
+          "regions": 15,
+          "output_hash": "00134a8bfece6dda"
+        }
+      ]
+    },
+    {
+      "version": "4.2",
+      "round": 2,
+      "cases": [
+        {
+          "case": "1080p_sparse",
+          "width": 1920,
+          "height": 1080,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 10.13,
+          "render_median_ms": 25.504,
+          "regions": 15,
+          "output_hash": "ec4b117715335c8c"
+        },
+        {
+          "case": "1080p_blur8",
+          "width": 1920,
+          "height": 1080,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 18.179,
+          "render_median_ms": 31.583,
+          "regions": 15,
+          "output_hash": "54a5d636bb27c0c1"
+        },
+        {
+          "case": "4k_sparse",
+          "width": 3840,
+          "height": 2160,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 40.627,
+          "render_median_ms": 123.972,
+          "regions": 15,
+          "output_hash": "e22afdf51e5198e0"
+        },
+        {
+          "case": "4k_blur8",
+          "width": 3840,
+          "height": 2160,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 96.445,
+          "render_median_ms": 193.645,
+          "regions": 15,
+          "output_hash": "00134a8bfece6dda"
+        }
+      ]
+    },
+    {
+      "version": "4.3",
+      "round": 2,
+      "cases": [
+        {
+          "case": "1080p_sparse",
+          "width": 1920,
+          "height": 1080,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 11.475,
+          "render_median_ms": 27.903,
+          "regions": 15,
+          "output_hash": "ec4b117715335c8c"
+        },
+        {
+          "case": "1080p_blur8",
+          "width": 1920,
+          "height": 1080,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 19.61,
+          "render_median_ms": 31.957,
+          "regions": 15,
+          "output_hash": "54a5d636bb27c0c1"
+        },
+        {
+          "case": "4k_sparse",
+          "width": 3840,
+          "height": 2160,
+          "blur": 0,
+          "repeats": 3,
+          "mask_median_ms": 41.838,
+          "render_median_ms": 123.542,
+          "regions": 15,
+          "output_hash": "e22afdf51e5198e0"
+        },
+        {
+          "case": "4k_blur8",
+          "width": 3840,
+          "height": 2160,
+          "blur": 8,
+          "repeats": 3,
+          "mask_median_ms": 83.854,
+          "render_median_ms": 180.746,
+          "regions": 15,
+          "output_hash": "00134a8bfece6dda"
+        }
+      ]
+    }
+  ],
+  "after_core_sha256": "e86e1dba390080174cf8bdf649368852e03feef92687158f2b0a8e61a2272ed6",
+  "after_binary_sha256": "67fa61ec70e382b3d80a7b37245d2056a1c3e63cd8b80cbdaf174824e5e4e58c",
+  "before_core_sha256": "9a8b3604e279a88964b370254d4d3e23aadfb25f50c6fe8c90a3d0bd0409cb55"
+}

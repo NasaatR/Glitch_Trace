@@ -12,16 +12,17 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Push-Location $root
 try {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess) { throw 'Use a Windows x64 build host.' }
-    foreach ($command in @('cargo','python')) {
+    foreach ($command in @('cargo','python','node')) {
         if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Build prerequisite missing: $command. See docs/OFFLINE_WORK.md." }
     }
     $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
     if (-not (Test-Path $iscc)) { throw 'Build prerequisite missing: Inno Setup 6. This is not required for end-user installation.' }
+    Invoke-Checked 'python' @('tools/release_version.py','--check')
     if (Test-Path vendor) { $Offline = $true }
     $resolve = @('--locked')
     if ($Offline) { $resolve += '--offline' }
     if (-not $env:GLITCHTRACE_BUILD_SHA) {
-        $sources = @('Cargo.toml','Cargo.lock','build.rs','.cargo/config.toml') + @(Get-ChildItem src -File -Recurse | ForEach-Object FullName)
+        $sources = @('Cargo.toml','Cargo.lock','build.rs','.cargo/config.toml') + @(Get-ChildItem src,build_support -File -Recurse | ForEach-Object FullName)
         $hashes = ($sources | Get-FileHash -Algorithm SHA256 | ForEach-Object Hash) -join ''
         $digest = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($hashes))
         $id = ([BitConverter]::ToString($digest)).Replace('-','').ToLower().Substring(0,16)
@@ -29,6 +30,10 @@ try {
     }
     Invoke-Checked 'cargo' @('fmt','--all','--','--check')
     Invoke-Checked 'cargo' (@('test') + $resolve)
+    Invoke-Checked 'python' @('tools/check_parameter_compat.py')
+    Invoke-Checked 'cargo' (@('run','--quiet') + $resolve + @('--example','export_fixture','--','target/export-qa'))
+    Invoke-Checked 'node' @('tools/check_export_jsx.js','target/export-qa/coordinates.jsx')
+    Invoke-Checked 'node' @('tools/check-es3.cjs','assets/import-nulls.jsx','target/export-qa/coordinates.jsx','target/export-qa/coordinates-direct.jsx','target/export-qa/range.jsx','target/export-qa/range-direct.jsx')
     Invoke-Checked 'cargo' (@('clippy') + $resolve + @('--all-targets','--','-D','warnings'))
     Invoke-Checked 'cargo' (@('build','--release') + $resolve)
     Invoke-Checked 'cargo' (@('fetch') + $resolve)
@@ -39,11 +44,9 @@ try {
     Invoke-Checked 'python' @('tools/check_windows_load.py','dist/GlitchTrace.aex')
     Invoke-Checked 'python' @('tools/collect_licenses.py')
     Invoke-Checked $iscc @('installer/GlitchTrace.iss')
-    $iss = Get-Content installer/GlitchTrace.iss -Raw
-    $match = [regex]::Match($iss,'(?m)^OutputBaseFilename=(.+)_setup\s*$')
-    if (-not $match.Success) { throw 'Installer OutputBaseFilename must end in _setup.' }
-    $prefix = $match.Groups[1].Value.Trim()
-    $setup = (Resolve-Path "dist/${prefix}_setup.exe").Path
+    $prefix = (& python tools/release_version.py --prefix).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Could not derive release version.' }
+    $setup = (Resolve-Path "dist/${prefix}_Setup.exe").Path
     if ($RunInstallerChecks) {
         $installDir = Join-Path ([IO.Path]::GetTempPath()) ('GlitchTrace-check-' + [guid]::NewGuid().ToString('N'))
         $installArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="{0}"' -f $installDir))
@@ -51,9 +54,11 @@ try {
         if ($first.ExitCode -ne 0) { throw "Installation failed: $($first.ExitCode)" }
         $expected = (Get-FileHash dist/GlitchTrace.aex).Hash
         if ((Get-FileHash "$installDir/GlitchTrace.aex").Hash -ne $expected) { throw 'Installed AEX differs.' }
+        $backupDir = Join-Path $env:ProgramData 'Nasaat/GlitchTrace/Recovery/Inno'
+        $knownBackups = @(Get-ChildItem "$backupDir/*.aex.bak" -ErrorAction SilentlyContinue | ForEach-Object FullName)
         $second = Start-Process $setup -ArgumentList $installArgs -Wait -PassThru
         if ($second.ExitCode -ne 0) { throw "Reinstall failed: $($second.ExitCode)" }
-        $backups = @(Get-ChildItem "$installDir/Backups/*.aex.bak")
+        $backups = @(Get-ChildItem "$backupDir/*.aex.bak" | Where-Object { $_.FullName -notin $knownBackups })
         if ($backups.Count -ne 1 -or (Get-FileHash $backups[0].FullName).Hash -ne $expected) { throw 'Backup differs.' }
         $remove = Start-Process "$installDir/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
         if ($remove.ExitCode -ne 0 -or (Test-Path "$installDir/GlitchTrace.aex")) { throw 'Uninstall failed.' }
@@ -69,11 +74,12 @@ try {
         schema_version = 1; package_version = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches.Groups[1].Value)
         build_id = $env:GLITCHTRACE_BUILD_SHA; target = 'Windows x64'; vendored_offline_build = [bool]$Offline
         source_checks = 'format, tests, clippy, release link'; pe_and_windows_load = 'passed'
+        jsx_syntax = 'Acorn 8.15.0 ES3/script/allowReserved=never + AST gate; template and four generated host payloads passed'
         installer_lifecycle = $(if ($RunInstallerChecks) {'passed on this build host'} else {'not run'})
         after_effects_execution = 'not performed by this build script'
     }
     $report | ConvertTo-Json | Set-Content dist/BUILD_REPORT.json -Encoding UTF8
-    $portable = "dist/${prefix}_portable.zip"
+    $portable = "dist/${prefix}_Portable.zip"
     $files = @('dist/GlitchTrace.aex','dist/glitchtrace-diagnostics.exe','dist/README.md','dist/LICENSE','dist/THIRD_PARTY_NOTICES.md','dist/PROJECT_STATE.md','dist/BUILD_REPORT.json','dist/docs','dist/third-party-licenses')
     Compress-Archive -Path $files -DestinationPath $portable -Force
     Get-FileHash @($setup,$portable,'dist/GlitchTrace.aex','dist/glitchtrace-diagnostics.exe') -Algorithm SHA256 |

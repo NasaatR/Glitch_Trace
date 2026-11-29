@@ -1,60 +1,102 @@
-#[cfg(not(target_os = "windows"))]
-pub fn copy_report(_: &str) -> Result<(), String> {
-    Err("Clipboard is available in the Windows build".into())
-}
-#[cfg(target_os = "windows")]
+//! Explicit Unicode clipboard writes with an owned, hidden window and RAII cleanup.
 pub fn copy_report(text: &str) -> Result<(), String> {
+    if text.contains('\0') {
+        return Err("Clipboard text contains a null character".into());
+    }
+    #[cfg(windows)]
+    {
+        windows::copy(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Clipboard is available on Windows only".into())
+    }
+}
+/// Explicit user action only; never reads clipboard data while rendering.
+pub fn read_text() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        windows::read()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Clipboard is available on Windows only".into())
+    }
+}
+#[cfg(windows)]
+mod windows {
     use std::ffi::c_void;
+    type H = *mut c_void;
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn OpenClipboard(owner: *mut c_void) -> i32;
-        fn EmptyClipboard() -> i32;
-        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
-        fn CloseClipboard() -> i32;
-        fn GetActiveWindow() -> *mut c_void;
         fn CreateWindowExW(
             ex: u32,
             class: *const u16,
-            title: *const u16,
+            name: *const u16,
             style: u32,
             x: i32,
             y: i32,
             w: i32,
             h: i32,
-            parent: *mut c_void,
-            menu: *mut c_void,
-            instance: *mut c_void,
-            param: *mut c_void,
-        ) -> *mut c_void;
-        fn DestroyWindow(window: *mut c_void) -> i32;
+            parent: H,
+            menu: H,
+            instance: H,
+            param: H,
+        ) -> H;
+        fn DestroyWindow(window: H) -> i32;
+        fn OpenClipboard(owner: H) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, data: H) -> H;
+        fn GetClipboardData(format: u32) -> H;
+        fn CloseClipboard() -> i32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
-        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(memory: *mut c_void) -> i32;
-        fn GlobalFree(memory: *mut c_void) -> *mut c_void;
+        fn GlobalAlloc(flags: u32, size: usize) -> H;
+        fn GlobalFree(memory: H) -> H;
+        fn GlobalLock(memory: H) -> H;
+        fn GlobalUnlock(memory: H) -> i32;
+        fn GlobalSize(memory: H) -> usize;
+        fn GetLastError() -> u32;
     }
-    let data: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    // Allocate first; clipboard ownership transfers only after SetClipboardData succeeds.
-    unsafe {
-        let memory = GlobalAlloc(2, data.len() * 2);
-        if memory.is_null() {
-            return Err("allocation failed".into());
+    struct Window(H);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                DestroyWindow(self.0);
+            }
         }
-        let pointer = GlobalLock(memory);
-        if pointer.is_null() {
-            GlobalFree(memory);
-            return Err("memory lock failed".into());
+    }
+    struct Clipboard;
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseClipboard();
+            }
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), pointer.cast::<u16>(), data.len());
-        GlobalUnlock(memory);
-        let active = GetActiveWindow();
-        // The standalone reporter has no active AE window. Own a hidden system
-        // STATIC window so EmptyClipboard never leaves a null clipboard owner.
+    }
+    struct Memory(H);
+    impl Drop for Memory {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    GlobalFree(self.0);
+                }
+            }
+        }
+    }
+    fn error(action: &str) -> String {
+        format!("{action} failed (Win32 {})", unsafe { GetLastError() })
+    }
+    pub fn copy(text: &str) -> Result<(), String> {
+        let data: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let bytes = data
+            .len()
+            .checked_mul(2)
+            .ok_or("Clipboard text is too large")?;
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        let owner = if active.is_null() {
-            CreateWindowExW(
+        unsafe {
+            let window = Window(CreateWindowExW(
                 0,
                 class.as_ptr(),
                 std::ptr::null(),
@@ -63,30 +105,65 @@ pub fn copy_report(text: &str) -> Result<(), String> {
                 0,
                 0,
                 0,
+                -3isize as H,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        } else {
-            active
-        };
-        if owner.is_null() || OpenClipboard(owner) == 0 {
-            if active.is_null() && !owner.is_null() {
-                DestroyWindow(owner);
+            ));
+            if window.0.is_null() {
+                return Err(error("Create clipboard owner"));
             }
-            GlobalFree(memory);
-            return Err("clipboard is busy or owner creation failed".into());
+            let mut memory = Memory(GlobalAlloc(2, bytes));
+            if memory.0.is_null() {
+                return Err(error("Allocate clipboard data"));
+            }
+            let ptr = GlobalLock(memory.0);
+            if ptr.is_null() {
+                return Err(error("Lock clipboard data"));
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u16>(), data.len());
+            GlobalUnlock(memory.0);
+            if OpenClipboard(window.0) == 0 {
+                return Err(error("Open clipboard; try Copy again"));
+            }
+            let _clipboard = Clipboard;
+            if EmptyClipboard() == 0 {
+                return Err(error("Empty clipboard"));
+            }
+            if SetClipboardData(13, memory.0).is_null() {
+                return Err(error("Copy Unicode text"));
+            }
+            memory.0 = std::ptr::null_mut(); // Ownership transferred to Windows.
         }
-        let ok = EmptyClipboard() != 0 && !SetClipboardData(13, memory).is_null();
-        CloseClipboard();
-        if active.is_null() && !owner.is_null() {
-            DestroyWindow(owner);
-        }
-        if !ok {
-            GlobalFree(memory);
-            return Err("clipboard write failed".into());
+        Ok(())
+    }
+    pub fn read() -> Result<String, String> {
+        unsafe {
+            // Read-only access does not call EmptyClipboard or change its owner.
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err(error("Open clipboard; try Paste again"));
+            }
+            let _clipboard = Clipboard;
+            let memory = GetClipboardData(13);
+            if memory.is_null() {
+                return Err("Copy a GlitchTrace settings snapshot first".into());
+            }
+            let bytes = GlobalSize(memory);
+            if !(2..=512 * 1024).contains(&bytes) || !bytes.is_multiple_of(2) {
+                return Err("Clipboard text is empty, invalid or too large for settings".into());
+            }
+            let ptr = GlobalLock(memory);
+            if ptr.is_null() {
+                return Err(error("Read clipboard text"));
+            }
+            let words = std::slice::from_raw_parts(ptr.cast::<u16>(), bytes / 2);
+            let result = match words.iter().position(|n| *n == 0) {
+                Some(end) => String::from_utf16(&words[..end])
+                    .map_err(|_| "Clipboard text is not valid Unicode".to_string()),
+                None => Err("Clipboard text is not terminated".into()),
+            };
+            GlobalUnlock(memory);
+            result
         }
     }
-    Ok(())
 }

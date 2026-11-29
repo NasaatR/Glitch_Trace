@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "environment": "Linux-6.18.57-x86_64-with-glibc2.39",
+  "scope": "Synthetic CPU renderer on Linux, not AE/GPU/reference timing",
+  "baseline": "Issued 1.0.0-preview.2 core; benchmark source unchanged between binaries",
+  "method": "two before/after runs, 5 repeats per case with warmup; table uses the confirmation run medians",
+  "results": [
+    {
+      "case": "1080p_sparse",
+      "before_ms": 59.713,
+      "after_ms": 30.85,
+      "speedup": 1.936,
+      "mask_before_ms": 13.671,
+      "mask_after_ms": 10.892,
+      "output_hash": "ec4b117715335c8c",
+      "regions": 15
+    },
+    {
+      "case": "1080p_blur8",
+      "before_ms": 185.61,
+      "after_ms": 40.365,
+      "speedup": 4.598,
+      "mask_before_ms": 111.979,
+      "mask_after_ms": 22.321,
+      "output_hash": "54a5d636bb27c0c1",
+      "regions": 15
+    },
+    {
+      "case": "4k_sparse",
+      "before_ms": 404.394,
+      "after_ms": 303.46,
+      "speedup": 1.333,
+      "mask_before_ms": 71.111,
+      "mask_after_ms": 69.547,
+      "output_hash": "e22afdf51e5198e0",
+      "regions": 15
+    },
+    {
+      "case": "4k_blur8",
+      "before_ms": 936.823,
+      "after_ms": 559.549,
+      "speedup": 1.674,
+      "mask_before_ms": 491.762,
+      "mask_after_ms": 230.993,
+      "output_hash": "00134a8bfece6dda",
+      "regions": 15
+    }
+  ],
+  "all_output_hashes_match": true,
+  "raw_runs": {
+    "before": [
+      {
+        "case": "1080p_sparse",
+        "width": 1920,
+        "height": 1080,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 15.118,
+        "render_median_ms": 64.148,
+        "regions": 15,
+        "output_hash": "ec4b117715335c8c"
+      },
+      {
+        "case": "1080p_blur8",
+        "width": 1920,
+        "height": 1080,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 105.379,
+        "render_median_ms": 158.252,
+        "regions": 15,
+        "output_hash": "54a5d636bb27c0c1"
+      },
+      {
+        "case": "4k_sparse",
+        "width": 3840,
+        "height": 2160,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 72.332,
+        "render_median_ms": 411.016,
+        "regions": 15,
+        "output_hash": "e22afdf51e5198e0"
+      },
+      {
+        "case": "4k_blur8",
+        "width": 3840,
+        "height": 2160,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 655.065,
+        "render_median_ms": 1474.9,
+        "regions": 15,
+        "output_hash": "00134a8bfece6dda"
+      }
+    ],
+    "after": [
+      {
+        "case": "1080p_sparse",
+        "width": 1920,
+        "height": 1080,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 11.826,
+        "render_median_ms": 41.779,
+        "regions": 15,
+        "output_hash": "ec4b117715335c8c"
+      },
+      {
+        "case": "1080p_blur8",
+        "width": 1920,
+        "height": 1080,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 31.999,
+        "render_median_ms": 48.704,
+        "regions": 15,
+        "output_hash": "54a5d636bb27c0c1"
+      },
+      {
+        "case": "4k_sparse",
+        "width": 3840,
+        "height": 2160,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 90.079,
+        "render_median_ms": 346.363,
+        "regions": 15,
+        "output_hash": "e22afdf51e5198e0"
+      },
+      {
+        "case": "4k_blur8",
+        "width": 3840,
+        "height": 2160,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 145.649,
+        "render_median_ms": 416.324,
+        "regions": 15,
+        "output_hash": "00134a8bfece6dda"
+      }
+    ],
+    "before-confirm": [
+      {
+        "case": "1080p_sparse",
+        "width": 1920,
+        "height": 1080,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 13.671,
+        "render_median_ms": 59.713,
+        "regions": 15,
+        "output_hash": "ec4b117715335c8c"
+      },
+      {
+        "case": "1080p_blur8",
+        "width": 1920,
+        "height": 1080,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 111.979,
+        "render_median_ms": 185.61,
+        "regions": 15,
+        "output_hash": "54a5d636bb27c0c1"
+      },
+      {
+        "case": "4k_sparse",
+        "width": 3840,
+        "height": 2160,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 71.111,
+        "render_median_ms": 404.394,
+        "regions": 15,
+        "output_hash": "e22afdf51e5198e0"
+      },
+      {
+        "case": "4k_blur8",
+        "width": 3840,
+        "height": 2160,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 491.762,
+        "render_median_ms": 936.823,
+        "regions": 15,
+        "output_hash": "00134a8bfece6dda"
+      }
+    ],
+    "after-confirm": [
+      {
+        "case": "1080p_sparse",
+        "width": 1920,
+        "height": 1080,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 10.892,
+        "render_median_ms": 30.85,
+        "regions": 15,
+        "output_hash": "ec4b117715335c8c"
+      },
+      {
+        "case": "1080p_blur8",
+        "width": 1920,
+        "height": 1080,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 22.321,
+        "render_median_ms": 40.365,
+        "regions": 15,
+        "output_hash": "54a5d636bb27c0c1"
+      },
+      {
+        "case": "4k_sparse",
+        "width": 3840,
+        "height": 2160,
+        "blur": 0,
+        "repeats": 5,
+        "mask_median_ms": 69.547,
+        "render_median_ms": 303.46,
+        "regions": 15,
+        "output_hash": "e22afdf51e5198e0"
+      },
+      {
+        "case": "4k_blur8",
+        "width": 3840,
+        "height": 2160,
+        "blur": 8,
+        "repeats": 5,
+        "mask_median_ms": 230.993,
+        "render_median_ms": 559.549,
+        "regions": 15,
+        "output_hash": "00134a8bfece6dda"
+      }
+    ]
+  }
+}

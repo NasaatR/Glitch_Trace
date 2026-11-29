@@ -1,0 +1,27 @@
+{
+  "scope": "Instrumented requested heap allocations during JSX serialization only; 50000 synthetic samples, input records excluded. Not AE process memory or timing. Baseline serializer extracted unchanged from the exact v4.5 source and given the same 4.6.0 version to isolate implementation. Debug library; optimized harness. No Windows/AE execution.",
+  "actual_byte_equality_assertion": "passed before measurement",
+  "results": [
+    {
+      "path": "v4.5 clone + replace",
+      "output_bytes": 2800956,
+      "hash": "6ebb35c03b5d0dbe",
+      "peak_requested_live_bytes": 11388570,
+      "allocation_calls": 42
+    },
+    {
+      "path": "v4.6 borrowed into String",
+      "output_bytes": 2800956,
+      "hash": "6ebb35c03b5d0dbe",
+      "peak_requested_live_bytes": 3670016,
+      "allocation_calls": 16
+    },
+    {
+      "path": "v4.6 borrowed into stream",
+      "output_bytes": 2800956,
+      "hash": "6ebb35c03b5d0dbe",
+      "peak_requested_live_bytes": 0,
+      "allocation_calls": 0
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "checks": 7,
+  "contract": "generated JSX import: forward/reverse transforms, source-index changes, keyframe sorting, no selection/remap guard, rollback, minimal payload",
+  "after_effects_execution": "not run; Node contract mock only"
+}

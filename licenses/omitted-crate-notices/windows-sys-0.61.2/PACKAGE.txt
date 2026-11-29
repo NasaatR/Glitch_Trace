@@ -1,0 +1,3 @@
+windows-sys-0.61.2
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/windows-sys/0.61.2

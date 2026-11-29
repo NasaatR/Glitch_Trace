@@ -1,5 +1,23 @@
 # GlitchTrace roadmap and acceptance
 
+## Active priorities —2026-11-14, v4.6
+
+| Priority | Work | Current evidence / next gate |
+|---|---|---|
+| P0 | Actual AE stability/full bake | v4.4.1 guards retained; v4.6 source/contracts/link checks; host retest open; retest prior nine-Null crash,Cancel/Undo/long animation in AE |
+| P0 | Animated Null lifetimes | Work Area/Layer InOut,animated detection,comp clock,every-frame/stride keys and trims implemented; host acceptance open |
+| P1 | Association and review | Prediction/area/overlap/distance,gaps/min samples and contested-match repair implemented; add path/ID/confidence preview,manual join/split/drop,cut/reset policies |
+| P1 | Update existing Null sets | Explicit replace/update selected bake with identity/Undo,preserve user animation,avoid repeated duplicate sets |
+| P2 | Full-range interchange/cache | Full-range CSV/JSON/JSX + cancellable streaming saves implemented; next: explicit reusable analysis cache invalidated on edits |
+| P2 | Persistent visual IDs | Bake IDs do not alter stateless labels/trails; design persisted deterministic render tracking |
+| P2 | GPU and speed styling | GPU_ROADMAP: real CUDA/device/backend/fallback/RTX5090 qualification; current CPU. Speed color ramps after stability |
+| P3 | Style Studio/text | Real selected-comp preview,DPI/keyboard/focus,favorites/compare,weight/italic/missing-font handling |
+| Baseline | Reference/HDR/SmartFX/MFR | Original gates stay open; native link does not imply full parity or MFR acceptance |
+
+Fixes 4.6.x; compatible features 4.7+. User authorizes features while host access is
+absent; prior crash resolution must not be claimed without actual AE retest.
+No GitHub,agents or automatic source-return archive. Historical milestones remain.
+
 This is the implementation order, not a completion report. PROJECT_STATE is the
 live status; HANDOFF_LOG records transitions. Follow newer explicit user steering
 and reconcile the plan instead of silently discarding the original goal.
@@ -16,6 +34,25 @@ and reconcile the plan instead of silently discarding the original goal.
 
 Existing source/build is a preview, not the finished outcome. Two accounts work
 sequentially from the same repository. No new backend/relay is required for this.
+
+## Current receiving-session steering — 2026-11-04
+
+The user explicitly prioritizes completing every requested function, permits
+reordering internal implementation/adapting the advice, and excludes GitHub work.
+Therefore independent M2/M6 work proceeds while AE-dependent baseline evidence is
+unavailable. This does not waive host/reference acceptance or authorize a false
+100% claim. Keep GPU/MFR and reference fidelity visible rather than silently
+shrinking the objective to the available CPU preview.
+
+| Milestone | Current evidence |
+|---|---|
+| M0 | User reports v3 working after duplicate fix; v4 changes await enumerated host acceptance |
+| M1 | Alpha bug fixed/tested; original defaults/detection/font agreement unverified |
+| M2 | SmartFX/float source implemented and Windows-linked; ROI/HDR core tests pass; AE gates open |
+| M3 | Synthetic CPU before/after measurements and Gaussian/overlay optimization completed in v2; actual AE/reference measurements and GPU backend remain open |
+| M4 | MFR not advertised; binding/global state and concurrent host audit still required |
+| M5 | v3 user-reported working; v4 user default/copy/UI compatibility/cache checks and real build; v4 host lifecycle/Undo/migration open |
+| M6 | Unicode labels/editor/background retained; v4 immutable mask cache and logical Text group; exact v4 native UI/persistence acceptance open |
 
 ## Milestones
 
@@ -89,7 +126,8 @@ sequentially from the same repository. No new backend/relay is required for this
 - Verify save/reopen, parameter identity, update/recovery, clean installation and
   diagnostics on the target Windows/AE build. Close material known gaps.
 - Update version mapping/build/publication before a new binary; current workflow
-  is hardcoded to Preview 1. See RELEASING. Never overwrite released assets.
+  must stay synchronized with Cargo. This session performs no remote work.
+  See RELEASING. Never overwrite released assets.
 - Acceptance: exact release commit, passing relevant CI, inspected assets, useful
   first-use steps, explicit remaining limits and recorded user/reference review.
   Only then label the baseline complete; a 100% label needs corresponding proof.
@@ -132,3 +170,55 @@ relevant tests, installable release and an updated state/handback.
 
 Advance the status only when evidence supports it. Source availability, builds,
 installation, host rendering and fidelity are separate gates.
+
+## Requested v4/v4.1 usability steps
+
+Implemented: settings copy/paste, common user-supplied factory snapshot, a protected
+common reset, 64 named presets with import/export and bounded Undo, legacy MyDefault
+import, logical panel groups, bounded immutable text-mask reuse and unchanged-save
+IO avoidance. Personal presets are explicitly applied; no render-thread IO.
+Ten factory values intentionally change; do not retain the obsolete requirement
+to keep those old factory values. Keep identities and legacy backfill values.
+Windows/AE UI, Undo, new-instance/Reset and old-project migration remain host gates.
+
+Next useful options: label X/Y alignment/position, searchable tagged/favorite
+presets and portable multi-preset packs, stable region IDs/temporal smoothing.
+These are proposals, not implemented features. Baseline reference fidelity,
+SmartFX/HDR acceptance, measured GPU work and MFR safety remain on the full plan.
+
+## Requested v4.2 typography and temporal step
+
+Implemented: alignment/seven positions/offsets, four glyph styles/five accents,
+custom fonts/Bold/opacity/spacing, seven readouts/precision/quantization, frame and
+bounded overlap placement, max captions and minimum component area. Four text-only
+look recipes in the preset manager; changed-only native preset application.
+Cosmetic UI dependencies and useful drag ranges retain underlying values/ranges.
+All new options participate in snapshots with neutral defaults for old schema 1.
+
+Temporal smoothing uses 1–4 explicit signed-time inputs at current detection
+settings, per-frame canvases/origins, one-to-one nearby association and weighted
+bounds. It has no request-order-dependent state, GPU or persistent shot IDs.
+Host gates: checkouts/checkins/ROI, cache invalidation after upstream edits,
+reversal/remapping, scene changes, Undo/expressions/save/reopen and repeated order.
+
+Further proposals: custom text templates with data variables; baked AE Null/CSV
+export; marker trails/velocity readouts; audio-driven reveal/highlights. These are
+not implemented features. Baseline/reference, HDR/SmartFX host acceptance, measured
+GPU and MFR remain part of the overall plan.
+
+## Requested v4.3 extension and staged GPU work
+
+Implemented: independent bounded variable templates, 12 direct content choices,
+shared 1–16-frame trails/vectors/speed, current/recent CSV/JSON/AE Null export and
+Graphics Only in Detection. Shared pure analysis separates detection/motion from
+font planning/composition and releases unused masks. Native export uses explicit
+input sampling and source-clock calibration, not global last-frame data or guessed
+FPS. JSX runs only when the user chooses Run Script File; it creates new Nulls in
+one Undo group and rolls them back on import failure. Model tests are not AE runs.
+
+User explicitly permits staged work. GPU research/architecture and CPU preparation
+are complete for this step; a CUDA backend/selector is not implemented. Follow
+GPU_ROADMAP phases, qualify on Windows/AE/RTX 5090 and retain CPU fallback. Do not
+mark GPU done from a cross-build, hardware listing or a UI switch. Further export
+scope: work-area/full-shot identity handling and remapping acceptance. All earlier
+reference/SmartFX/HDR/GPU/MFR gates remain in the full plan.

@@ -1,16 +1,22 @@
-Independent native After Effects effect with color-region detection, six detection
-quality levels, mask preview, boxes/fills/gaps, XY coordinate labels, three center
-markers, curved/dashed connections, arrows and transparent graphics output.
+# GlitchTrace v4.6
 
-Includes Windows x64 installer, portable package and diagnostic report collection.
+- Track Animation > Track & Export Animation saves the selected Work Area or
+  Layer In/Out as CSV, JSON or a self-contained AE Null JSX. It uses the same
+  full-range analysis, tracking settings, every-frame/stride keys and lifetimes
+  as direct Null creation. Analysis and file export do not create scene layers.
+- CSV identifies composition time/frame and per-track In/Out; JSON includes the
+  exact analysis range, frame duration and key stride. Coordinates remain in
+  source-layer pixels, with raw detected velocity per composition second.
+- Contested nearby matches are repaired before creating an unnecessary lifetime.
+  Motion/area/overlap/distance gates remain; this is region association, not
+  semantic recognition or a guarantee through merged blobs, occlusion or cuts.
+- Candidate storage is reused. CSV/JSON/JSX file output is streamed, cancellable,
+  flushed and exactly verified before replacing the destination. The minimal
+  host payload borrows samples instead of cloning entire animation tracks.
+- Exact final host JSX is now checked by the pinned Acorn ES3 gate in both build
+  routes. All 133 issued parameter identities and common defaults are preserved;
+  one export command is appended. Renderer, presets and installer identity stay.
 
-**Preview limitations:** not loaded or visually compared in After Effects yet.
-The CPU renderer supports 8/16 bpc; GPU, 32-bpc and MFR support are not advertised.
-Original CPU detection rules, quality sampling, defaults and font metrics are not
-fully recovered. Functional controls are implemented, but exact visual/temporal
-parity and performance parity are not certified. Existing Tracery projects are
-not migrated. Additional text types and text backgrounds are deferred.
-
-Close AE, run the setup, reopen AE and find **Effects > Nasaat > GlitchTrace**.
-See HOST_CHECKS.md and the README before using the preview in a production project.
-Made by Nasaat.
+Close AE and run GlitchTrace_v4.6_Setup.exe over the previous version.
+The build is real; Windows/AE execution and the reported post-create crash retest
+remain open. GPU/MFR/reference acceptance remains staged. Made by Nasaat.

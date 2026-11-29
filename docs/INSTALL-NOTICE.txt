@@ -1,17 +1,19 @@
-GlitchTrace 1.0 Preview 1
+GlitchTrace v4.6 — Made by Nasaat
 
-Independent color-region graphics effect for After Effects.
-Target: Windows 11 x64 and After Effects 25.6 / 26.x.
+Close AE and run GlitchTrace_v4.6_Setup.exe over the previous version. Identified
+older copies are retired, with recovery outside Adobe. Personal presets and AE
+projects are not changed by installation.
 
-This is an early preview. It has not been loaded or compared in After Effects.
-It is not certified as pixel-identical to the supplied reference plugin.
-The current renderer uses the CPU and supports 8/16 bpc; GPU, 32 bpc and MFR
-support are not advertised. Use a copy of a project for the first check.
+Set Detection and Work Area (B/N). Track Animation > Track & Create Nulls creates
+Position keys and per-object In/Out. One Undo removes a new set; rerun adds a set.
+Track Animation > Track & Export Animation analyzes the same selected range and
+opens Save: CSV / JSON / AE Null JSX. Saving a file creates no timeline layers.
+Cancel/Escape discards analysis; Cancel during save leaves the old file unchanged.
+Use File > Scripts > Run Script File with the original source selected for JSX.
 
-Close After Effects before installing or updating.
-The default shared Adobe plug-ins folder is used by installed AE versions.
-You may select a particular After Effects Plug-ins subfolder instead.
-The original plugin is not replaced. No license, activation, account or network
-connection is required. Existing GlitchTrace binaries are backed up on update.
+Appearance > Open Style Studio and Text > Choose Installed Font remain available.
+Common defaults stay exact. Settings and Diagnostics > Coordinate Export retains
+current/recent snapshots. Copy Diagnostic Report includes the last action.
 
-Made by Nasaat
+Renderer remains CPU. Actual Windows/AE execution, progress/DPI/remap and the
+reported post-create crash retest remain open. See TRACKING.md and GPU_ROADMAP.md.

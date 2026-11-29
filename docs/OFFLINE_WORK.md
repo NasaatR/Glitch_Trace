@@ -28,7 +28,7 @@ source override. These remove GitHub/crates downloads from the build. They do no
 include a Rust compiler, Windows SDK, Visual Studio or Inno Setup executable.
 
 On an available Windows x64 build host with Rust stable + rustfmt/clippy, Visual
-Studio C++ Build Tools/Windows SDK, Python 3.11+ and Inno Setup 6, run from project:
+Studio C++ Build Tools/Windows SDK, Python 3.11+, Node for the strict final JSX gate and Inno Setup 6, run from project:
 
 ```powershell
 ./tools/Build-Windows.ps1 -Offline -RunInstallerChecks
@@ -39,9 +39,11 @@ an OS satisfying the installer minimum and privileges for the test installation.
 Omit RunInstallerChecks only when the environment cannot run them and state that
 gap. Read scripts before running. Use primary native API evidence for source changes.
 
-A Windows build is a real prerequisite for a changed `.aex`. A Linux-only/Python-only
-ChatGPT environment cannot be assumed to provide it. Inspect actual capabilities
-first. If unavailable, finish source/core checks and name the exact missing build
+A real Windows-target link is required for a changed `.aex`. The receiving
+session added `python tools/Build-Cross.py`: Linux + Rust Windows GNU target +
+MinGW can now compile the AEX and a native standalone x64 setup with actual PiPL.
+This alternative does not need Windows/Wine to compile, but cannot claim their
+execution. Inspect capabilities and distinguish cross compilation from host tests. If unavailable, finish source/core checks and name the exact missing build
 step; never rename a Linux library, patch/rename an old AEX, or present Preview 1
 as a newly built update. Do not make the user install a development stack merely
 to use a finished plugin. The supplied released setup installs the existing version.

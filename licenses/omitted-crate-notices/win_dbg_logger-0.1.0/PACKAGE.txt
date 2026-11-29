@@ -1,0 +1,3 @@
+win_dbg_logger-0.1.0
+License: MIT OR Apache-2.0
+Source: https://crates.io/crates/win_dbg_logger/0.1.0
