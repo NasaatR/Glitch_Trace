@@ -45,3 +45,8 @@ The user-reported nine-Nulls-then-crash case remains unaccepted in AE. No GPU/MF
 reference fidelity, Windows UI or AE success is inferred from this integration.
 Existing 4.6 build hashes in the handback are historical evidence, not new MSVC
 artifact hashes. No new stable-host or 100% completion claim is made.
+
+First Windows run 46218896243 passed native tests, MSVC link, PE/load and
+install/reinstall/uninstall checks, then failed only because cleanup attempted
+to remove the directory already removed by Inno. Guarded that optional final
+cleanup with Test-Path; original lifecycle assertions remain unchanged.

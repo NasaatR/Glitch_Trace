@@ -64,7 +64,7 @@ try {
         if ($remove.ExitCode -ne 0 -or (Test-Path "$installDir/GlitchTrace.aex")) { throw 'Uninstall failed.' }
         if (-not (Test-Path $backups[0].FullName)) { throw 'Uninstall removed the backup.' }
         # Only this uniquely named temporary test installation is removed.
-        Remove-Item $installDir -Recurse -Force
+        if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
     }
     Copy-Item README.md,LICENSE,THIRD_PARTY_NOTICES.md,PROJECT_STATE.md dist/ -Force
     # Replace only our generated staging directory, not user documents.
