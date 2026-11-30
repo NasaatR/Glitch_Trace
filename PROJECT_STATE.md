@@ -13,7 +13,12 @@ Version advances cleanly to `4.7.4` (`v4.7.4`, package prefix `GlitchTrace_v4.7.
 
 ### Checks & open host gates
 - Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **159 Rust tests** (27 unit + 132 integration across 23 non-empty suites, adding `parses_crlf_and_bom_snapshots_cleanly`, `sync_after_snapshot_reloads_child_library_and_my_default`, and `WM_APP_TAB_STEP` commit-and-exit-`Original` HWND assertions), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.4-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.4-es3.json`), release DLL link (`glitchtrace.dll` 3,366,721 bytes, SHA-256 `f4f361c8d595c2d997077b732899a2c651da20b6a33a8ac0cf7537670768c5a9`; `glitchtrace-diagnostics.exe` 1,838,554 bytes, SHA-256 `487dfff1b4ad369aa8e65544f0ea1e0b5b5309e448d7b245eb0c64cc05cceba9`), `tools/verify_pe.py --version 4.7.4` (`PIPL -> 16000 -> 1033`), and `tools/check_windows_load.py` passed.
-- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.4` sync: pending push of `v4.7.4`.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.4` sync: passed (`46348486621` on commit `9551abf6e9d38e80390f045d7960a4429b7440f6`, 2m53s, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46348486621`).
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.4`:
+  - `GlitchTrace_v4.7.4_Setup.exe`: SHA-256 `f58bce5b68b455979ce95cf7c3d5f84cca6ea06501c4531db97e0335896c7445` (2,864,595 bytes)
+  - `GlitchTrace_v4.7.4_Portable.zip`: SHA-256 `70e2122933ff4336ac71a1937fbf52a7d65f7392e4e60e024e858331d396aad3` (1,442,767 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `98be520bbfdd4fa9269865d584fac283a923948b57d3d64c92e61483c9fce56e` (1,614,848 bytes; local `verify_pe.py --version 4.7.4` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `675d60f6c809bfeaa03627781bddd5715a2e2d9bce86d13cc40a68410baae6c0` (601,088 bytes)
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
 
 ## v4.7.3 Wave 4 (Snapshot Merge, Preset Packs, Scenes & Sanitized Diagnostics) — 2026-11-30 (Antigravity)
