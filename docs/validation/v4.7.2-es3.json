@@ -1,0 +1,39 @@
+{
+  "parser": "Acorn",
+  "version": "8.15.0",
+  "options": {
+    "ecmaVersion": 3,
+    "sourceType": "script",
+    "allowReserved": "never",
+    "locations": true
+  },
+  "selfTests": 7,
+  "results": [
+    {
+      "file": "assets\\import-nulls.jsx",
+      "sha256": "6fa9bf0271ff47ca2430f30cf4d830387e0d4db3299a5f63059e1721e929c8b3",
+      "status": "passed"
+    },
+    {
+      "file": "target\\export-qa\\coordinates.jsx",
+      "sha256": "fa7b6997d896d591d70427c8860576ae5ef429aa0c4a6ececc61d3d4d43aeea5",
+      "status": "passed"
+    },
+    {
+      "file": "target\\export-qa\\coordinates-direct.jsx",
+      "sha256": "fc78c9f79c6b6d0f35f2b93c727490c1aa57c888dbc00327d888d1023917a5c0",
+      "status": "passed"
+    },
+    {
+      "file": "target\\export-qa\\range.jsx",
+      "sha256": "6d4a22416101896c2f0e361841ef662dbe2e0830c9d8d0fc90d106e68a163f63",
+      "status": "passed"
+    },
+    {
+      "file": "target\\export-qa\\range-direct.jsx",
+      "sha256": "def59964a06f3c2f3bd0f7cc4085e76e7bb04ee76911c83de945dd456b931510",
+      "status": "passed"
+    }
+  ],
+  "scope": "Conservative syntax only. Not ExtendScript builtin, AE API, expression-engine or runtime proof."
+}

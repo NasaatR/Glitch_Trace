@@ -6,8 +6,8 @@ use crate::{
     style_editor,
     win_theme::{
         self, BG, ButtonKind, EDIT, EM_SETLIMITTEXT, EM_SETSEL, ERROR_BG, ERROR_BORDER, ERROR_TEXT,
-        PANEL, PANEL_BORDER, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT, TEXT_MUTED, TEXT_PRIMARY,
-        TEXT_SECONDARY, color, wide,
+        PANEL, PANEL_BORDER, PaintCache, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT, TEXT_MUTED,
+        TEXT_PRIMARY, TEXT_SECONDARY, color, wide,
     },
 };
 use std::{
@@ -64,6 +64,7 @@ struct State {
     edit_brush: HBRUSH,
     mono_font: HFONT,
     caption_font: HFONT,
+    paint_cache: PaintCache,
 }
 
 impl Drop for State {
@@ -410,6 +411,10 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 win_theme::end_modal_dialog(w, 0);
                 1
             }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(w, GWLP_USERDATA, 0);
+                0
+            }
             WM_ERASEBKGND => 1,
             WM_CTLCOLORDLG => s.bg_brush as isize,
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
@@ -442,21 +447,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let dc = BeginPaint(w, &mut ps);
                 let mut r = RECT::default();
                 GetClientRect(w, &mut r);
-                let mem = CreateCompatibleDC(dc);
-                let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
-                if !mem.is_null() && !bmp.is_null() {
-                    let old = SelectObject(mem, bmp);
+                if let Some(mem) = s.paint_cache.begin(dc, r.right, r.bottom) {
                     paint(w, &s, mem);
-                    BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
+                    s.paint_cache.blit(dc, r.right, r.bottom);
                 } else {
                     paint(w, &s, dc);
-                }
-                if !bmp.is_null() {
-                    DeleteObject(bmp);
-                }
-                if !mem.is_null() {
-                    DeleteDC(mem);
                 }
                 EndPaint(w, &ps);
                 1
@@ -681,6 +676,7 @@ pub(crate) fn open(
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
         mono_font: std::ptr::null_mut(),
         caption_font: std::ptr::null_mut(),
+        paint_cache: PaintCache::default(),
     });
     let t = dialog_template();
     unsafe {

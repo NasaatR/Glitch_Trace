@@ -289,6 +289,7 @@ struct DialogState {
     status_is_error: bool,
     bg_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
     edit_brush: windows_sys::Win32::Graphics::Gdi::HBRUSH,
+    paint_cache: crate::win_theme::PaintCache,
 }
 
 impl Drop for DialogState {
@@ -368,10 +369,8 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
         Graphics::Gdi::{
-            BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_END_ELLIPSIS,
-            DT_LEFT, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject as GdiDeleteObject, FillRect,
-            HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject as GdiSelectObject, SetBkColor,
-            SetTextColor as GdiSetTextColor,
+            BeginPaint, DT_END_ELLIPSIS, DT_LEFT, DT_VCENTER, DT_WORDBREAK, FillRect, HDC,
+            InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor as GdiSetTextColor,
         },
         UI::{
             Controls::DRAWITEMSTRUCT,
@@ -459,8 +458,6 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                     let dc = BeginPaint(window as HWND, &mut ps);
                     let mut r = RECT::default();
                     GetClientRect(window as HWND, &mut r);
-                    let mem = CreateCompatibleDC(dc);
-                    let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
                     let draw = |target_dc: HDC| {
                         FillRect(target_dc, &r, (*pointer).bg_brush);
                         let (sx, sy) = if (*pointer).template {
@@ -498,19 +495,11 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
                             DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
                         );
                     };
-                    if !mem.is_null() && !bmp.is_null() {
-                        let old = GdiSelectObject(mem, bmp.cast());
+                    if let Some(mem) = (*pointer).paint_cache.begin(dc, r.right, r.bottom) {
                         draw(mem);
-                        BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                        GdiSelectObject(mem, old);
+                        (*pointer).paint_cache.blit(dc, r.right, r.bottom);
                     } else {
                         draw(dc);
-                    }
-                    if !bmp.is_null() {
-                        GdiDeleteObject(bmp.cast());
-                    }
-                    if !mem.is_null() {
-                        DeleteDC(mem);
                     }
                     windows_sys::Win32::Graphics::Gdi::EndPaint(window as HWND, &ps);
                     return 1;
@@ -576,6 +565,10 @@ unsafe extern "system" fn dialog_proc(window: H, message: u32, w: usize, l: isiz
         if message == 0x0010 {
             win_theme::end_modal_dialog(window as HWND, 0);
             return 1;
+        }
+        if message == 0x0082 {
+            SetWindowLongPtrW(window, -21, 0);
+            return 0;
         }
         0
     })) {
@@ -790,6 +783,7 @@ fn edit_inner(
                 crate::win_theme::EDIT,
             ))
         },
+        paint_cache: crate::win_theme::PaintCache::default(),
     };
     let owner = if owner.is_null() {
         unsafe { GetActiveWindow() }

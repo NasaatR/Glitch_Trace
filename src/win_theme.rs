@@ -30,30 +30,30 @@ pub const PANEL: u32 = 0x1b1b1b;
 pub const PANEL_BORDER: u32 = 0x2c2c2c;
 pub const VIEWPORT_BORDER: u32 = 0x383838;
 pub const EDIT: u32 = 0x222222;
-pub const EDIT_BORDER: u32 = 0x3a3a3a;
+pub const EDIT_BORDER: u32 = 0x686868;
 pub const BUTTON_HOVER: u32 = 0x2d2d2d;
-pub const BUTTON_HOVER_BORDER: u32 = 0x545454;
+pub const BUTTON_HOVER_BORDER: u32 = 0x888888;
 pub const BUTTON_PRESSED: u32 = 0x363636;
 pub const BUTTON_DISABLED: u32 = 0x171717;
 pub const TAB_HOVER: u32 = 0x252525;
-pub const TAB_HOVER_BORDER: u32 = 0x464646;
+pub const TAB_HOVER_BORDER: u32 = 0x787878;
 pub const SWATCH_BORDER: u32 = 0x6e6e6e;
 pub const SWATCH_HOVER_BORDER: u32 = 0xaeaeae;
 pub const TRACK_CHANNEL: u32 = 0x282828;
-pub const TRACK_BORDER: u32 = 0x3d3d3d;
+pub const TRACK_BORDER: u32 = 0x686868;
 pub const TRACK_THUMB: u32 = 0xd6d6d6;
 pub const TRACK_THUMB_HOVER: u32 = 0xf0f0f0;
 pub const TRACK_THUMB_DISABLED: u32 = 0x525252;
 pub const TEXT_PRIMARY: u32 = 0xf0f0f0;
 pub const TEXT_SECONDARY: u32 = 0xc4c4c4;
-pub const TEXT_MUTED: u32 = 0x8e8e8e;
+pub const TEXT_MUTED: u32 = 0x969696;
 
-// Functional accents and semantic status colors only.
-pub const ACCENT: u32 = 0x2d6da8;
-pub const ACCENT_HOVER: u32 = 0x387ec0;
-pub const ACCENT_PRESSED: u32 = 0x235687;
-pub const ACCENT_BORDER: u32 = 0x4f95d6;
-pub const ACCENT_HOVER_BORDER: u32 = 0x6ab0ef;
+// Functional accents and semantic status colors only (WCAG 2.2 AA >= 4.5:1 with TEXT_PRIMARY).
+pub const ACCENT: u32 = 0x265e92;
+pub const ACCENT_HOVER: u32 = 0x2e6da6;
+pub const ACCENT_PRESSED: u32 = 0x1e4d78;
+pub const ACCENT_BORDER: u32 = 0x5297d6;
+pub const ACCENT_HOVER_BORDER: u32 = 0x73b4ee;
 pub const ACCENT_GLOW: u32 = 0x7cc0fa;
 pub const EXTENDED_FILL: u32 = 0xc98a2c;
 pub const ERROR_BG: u32 = 0x331b1f;
@@ -68,6 +68,8 @@ const HOVER_FRAME_MS: u32 = 16;
 const TTM_POP: u32 = WM_USER + 28;
 const TTS_ALWAYSTIP: u32 = 0x01;
 const TTS_NOPREFIX: u32 = 0x02;
+pub const WM_QUERYUISTATE: u32 = 0x0129;
+pub const UISF_HIDEFOCUS: isize = 0x1;
 pub const EM_SETSEL: u32 = 0x00B1;
 pub const EM_GETMODIFY: u32 = 0x00B8;
 pub const EM_SETMODIFY: u32 = 0x00B9;
@@ -212,7 +214,9 @@ struct TrackDbl {
 }
 
 static HAND_CURSOR: AtomicUsize = AtomicUsize::new(0);
+static SIZEWE_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static SET_WINDOW_THEME_PTR: AtomicUsize = AtomicUsize::new(usize::MAX);
+static GET_DPI_FOR_WINDOW_PTR: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 unsafe fn hand_cursor() -> HCURSOR {
     let cached = HAND_CURSOR.load(Ordering::Relaxed);
@@ -224,6 +228,124 @@ unsafe fn hand_cursor() -> HCURSOR {
         HAND_CURSOR.store(cursor as usize, Ordering::Relaxed);
     }
     cursor
+}
+
+/// Returns cached horizontal resize cursor (`IDC_SIZEWE`) without repeated Win32 cursor lookups.
+pub unsafe fn sizewe_cursor() -> HCURSOR {
+    let cached = SIZEWE_CURSOR.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached as HCURSOR;
+    }
+    let cursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE) };
+    if !cursor.is_null() {
+        SIZEWE_CURSOR.store(cursor as usize, Ordering::Relaxed);
+    }
+    cursor
+}
+
+/// Returns the effective DPI for `hwnd` (`GetDpiForWindow` with GDI `LOGPIXELSX` fallback).
+pub fn window_dpi(hwnd: HWND) -> i32 {
+    unsafe {
+        let mut raw = GET_DPI_FOR_WINDOW_PTR.load(Ordering::Relaxed);
+        if raw == usize::MAX {
+            let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
+            let resolved = if !user32.is_null() {
+                GetProcAddress(user32, c"GetDpiForWindow".as_ptr().cast()).map_or(0, |f| f as usize)
+            } else {
+                0
+            };
+            GET_DPI_FOR_WINDOW_PTR.store(resolved, Ordering::Relaxed);
+            raw = resolved;
+        }
+        if raw != 0 && !hwnd.is_null() {
+            type GetDpiFn = unsafe extern "system" fn(HWND) -> u32;
+            let func: GetDpiFn = std::mem::transmute(raw);
+            let dpi = func(hwnd);
+            if dpi >= 72 {
+                return dpi as i32;
+            }
+        }
+        let dc = GetDC(hwnd);
+        let dpi = if !dc.is_null() {
+            let d = GetDeviceCaps(dc, LOGPIXELSX as i32);
+            ReleaseDC(hwnd, dc);
+            d
+        } else {
+            96
+        };
+        if dpi >= 72 { dpi } else { 96 }
+    }
+}
+
+/// Reusable offscreen GDI backbuffer cache so continuous drags/repaints avoid re-allocating multi-MB bitmaps.
+#[derive(Default)]
+pub struct PaintCache {
+    hdc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl PaintCache {
+    pub unsafe fn begin(&mut self, dc: HDC, w: i32, h: i32) -> Option<HDC> {
+        unsafe {
+            if dc.is_null() || w <= 0 || h <= 0 {
+                return None;
+            }
+            if self.hdc.is_null() {
+                self.hdc = CreateCompatibleDC(dc);
+            }
+            if self.hdc.is_null() {
+                return None;
+            }
+            if self.bmp.is_null() || self.w != w || self.h != h {
+                if !self.old_bmp.is_null() {
+                    SelectObject(self.hdc, self.old_bmp);
+                    self.old_bmp = std::ptr::null_mut();
+                }
+                if !self.bmp.is_null() {
+                    DeleteObject(self.bmp);
+                    self.bmp = std::ptr::null_mut();
+                }
+                let new_bmp = CreateCompatibleBitmap(dc, w, h);
+                if new_bmp.is_null() {
+                    self.w = 0;
+                    self.h = 0;
+                    return None;
+                }
+                self.old_bmp = SelectObject(self.hdc, new_bmp);
+                self.bmp = new_bmp;
+                self.w = w;
+                self.h = h;
+            }
+            Some(self.hdc)
+        }
+    }
+
+    pub unsafe fn blit(&self, dst: HDC, w: i32, h: i32) {
+        unsafe {
+            if !self.hdc.is_null() && !self.bmp.is_null() {
+                BitBlt(dst, 0, 0, w, h, self.hdc, 0, 0, SRCCOPY);
+            }
+        }
+    }
+}
+
+impl Drop for PaintCache {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hdc.is_null() {
+                if !self.old_bmp.is_null() {
+                    SelectObject(self.hdc, self.old_bmp);
+                }
+                if !self.bmp.is_null() {
+                    DeleteObject(self.bmp);
+                }
+                DeleteDC(self.hdc);
+            }
+        }
+    }
 }
 
 /// Applies a Windows visual theme name (e.g. `"DarkMode_CFD"`, `"DarkMode_Explorer"`, `""`) via uxtheme if present.
@@ -890,11 +1012,18 @@ pub unsafe fn rounded_rect(dc: HDC, r: RECT, radius: i32, fill: u32, border: Opt
 
 pub unsafe fn draw_focus_ring(dc: HDC, mut r: RECT, radius: i32) {
     unsafe {
+        if r.right - r.left < 6 || r.bottom - r.top < 6 {
+            return;
+        }
         InflateRect(&mut r, -1, -1);
         let oldp = SelectObject(dc, GetStockObject(DC_PEN));
-        let old_pen_color = SetDCPenColor(dc, color(ACCENT_GLOW));
+        let old_pen_color = SetDCPenColor(dc, color(TEXT_PRIMARY));
         let oldb = SelectObject(dc, GetStockObject(NULL_BRUSH));
         RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        InflateRect(&mut r, -1, -1);
+        SetDCPenColor(dc, color(BG));
+        let inner_r = (radius - 2).max(2);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, inner_r, inner_r);
         SetDCPenColor(dc, old_pen_color);
         SelectObject(dc, oldb);
         SelectObject(dc, oldp);
@@ -2264,5 +2393,83 @@ mod tests {
             }
             DestroyWindow(parent);
         }
+    }
+
+    #[test]
+    fn wcag_aa_contrast_and_paint_cache_lifecycle_hold() {
+        fn channel_lin(c: u8) -> f64 {
+            let s = f64::from(c) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn rel_lum(rgb: u32) -> f64 {
+            let r = channel_lin(((rgb >> 16) & 0xff) as u8);
+            let g = channel_lin(((rgb >> 8) & 0xff) as u8);
+            let b = channel_lin((rgb & 0xff) as u8);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        fn contrast(a: u32, b: u32) -> f64 {
+            let la = rel_lum(a);
+            let lb = rel_lum(b);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+
+        // WCAG 2.2 AA text contrast >= 4.5:1 across all text and accent surfaces.
+        for (name, fg, bg) in [
+            ("TEXT_PRIMARY/BG", TEXT_PRIMARY, BG),
+            ("TEXT_PRIMARY/PANEL", TEXT_PRIMARY, PANEL),
+            ("TEXT_PRIMARY/EDIT", TEXT_PRIMARY, EDIT),
+            ("TEXT_PRIMARY/ACCENT", TEXT_PRIMARY, ACCENT),
+            ("TEXT_PRIMARY/ACCENT_HOVER", TEXT_PRIMARY, ACCENT_HOVER),
+            ("TEXT_PRIMARY/ACCENT_PRESSED", TEXT_PRIMARY, ACCENT_PRESSED),
+            ("TEXT_SECONDARY/PANEL", TEXT_SECONDARY, PANEL),
+            ("TEXT_MUTED/BG", TEXT_MUTED, BG),
+            ("TEXT_MUTED/PANEL", TEXT_MUTED, PANEL),
+            ("TEXT_MUTED/EDIT", TEXT_MUTED, EDIT),
+            ("TEXT_MUTED/BUTTON_HOVER", TEXT_MUTED, BUTTON_HOVER),
+            ("ERROR_TEXT/ERROR_BG", ERROR_TEXT, ERROR_BG),
+            ("SUCCESS_TEXT/SUCCESS_BG", SUCCESS_TEXT, SUCCESS_BG),
+            ("EXTENDED_FILL/PANEL", EXTENDED_FILL, PANEL),
+        ] {
+            let cr = contrast(fg, bg);
+            assert!(cr >= 4.5, "{name} contrast {cr:.2}:1 < 4.5:1");
+        }
+
+        // WCAG 2.2 SC 1.4.11 & 2.4.13 non-text control & focus indicator contrast >= 3.0:1.
+        for (name, a, b) in [
+            ("EDIT_BORDER/PANEL", EDIT_BORDER, PANEL),
+            ("TRACK_BORDER/PANEL", TRACK_BORDER, PANEL),
+            ("TAB_HOVER_BORDER/PANEL", TAB_HOVER_BORDER, PANEL),
+            ("BUTTON_HOVER_BORDER/PANEL", BUTTON_HOVER_BORDER, PANEL),
+            ("SWATCH_BORDER/PANEL", SWATCH_BORDER, PANEL),
+            ("FOCUS_OUTER/ACCENT_HOVER", TEXT_PRIMARY, ACCENT_HOVER),
+            ("FOCUS_OUTER/EDIT", TEXT_PRIMARY, EDIT),
+            ("FOCUS_INNER/WHITE", BG, 0xffffff),
+        ] {
+            let cr = contrast(a, b);
+            assert!(cr >= 3.0, "{name} non-text contrast {cr:.2}:1 < 3.0:1");
+        }
+
+        // PaintCache resizes cleanly and releases GDI handles on drop.
+        unsafe {
+            let dc = GetDC(std::ptr::null_mut());
+            assert!(!dc.is_null());
+            {
+                let mut cache = PaintCache::default();
+                let mem1 = cache.begin(dc, 120, 80);
+                assert!(mem1.is_some());
+                let mem2 = cache.begin(dc, 120, 80);
+                assert_eq!(mem1, mem2);
+                let mem3 = cache.begin(dc, 240, 140);
+                assert!(mem3.is_some());
+                assert_eq!(cache.w, 240);
+                assert_eq!(cache.h, 140);
+            }
+            ReleaseDC(std::ptr::null_mut(), dc);
+        }
+        assert!(window_dpi(std::ptr::null_mut()) >= 72);
     }
 }

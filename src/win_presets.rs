@@ -475,6 +475,10 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             win_theme::end_modal_dialog(window as HWND, 0);
             return 1;
         }
+        if message == 0x0082 {
+            SetWindowLongPtrW(window, -21, 0);
+            return 0;
+        }
         let ptr = GetWindowLongPtrW(window, -21) as *mut State;
         if ptr.is_null() {
             return 0;
@@ -636,6 +640,10 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
 
         if wp == VK_ESCAPE as usize {
             PostMessageW(dlg, WM_COMMAND, 2, 0);
+            return true;
+        }
+        if (ctrl && wp == VK_RETURN as usize) || (ctrl && wp == b'S' as usize) {
+            PostMessageW(dlg, WM_COMMAND, 1, 0);
             return true;
         }
         if ctrl && wp == b'F' as usize && !search.is_null() {

@@ -10,10 +10,11 @@ use crate::{
     },
     win_theme::{
         self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, EM_CANUNDO,
-        EM_GETMODIFY, EM_SETMODIFY, ERROR_BG, ERROR_BORDER, ERROR_TEXT, EXTENDED_FILL, PANEL,
-        PANEL_BORDER, SS_ENDELLIPSIS, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT, TBM_GETPOS,
-        TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_BORDER, TRACK_CHANNEL, TRACK_THUMB,
-        TRACK_THUMB_DISABLED, TRACK_THUMB_HOVER, VIEWPORT_BORDER, color, wide,
+        EM_GETMODIFY, EM_SETMODIFY, EM_SETSEL, ERROR_BG, ERROR_BORDER, ERROR_TEXT, EXTENDED_FILL,
+        PANEL, PANEL_BORDER, PaintCache, SS_ENDELLIPSIS, SUCCESS_BG, SUCCESS_BORDER, SUCCESS_TEXT,
+        TBM_GETPOS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_BORDER, TRACK_CHANNEL,
+        TRACK_THUMB, TRACK_THUMB_DISABLED, TRACK_THUMB_HOVER, UISF_HIDEFOCUS, VIEWPORT_BORDER,
+        WM_QUERYUISTATE, color, wide,
     },
 };
 use std::{
@@ -26,16 +27,16 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{
-            CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_HOT, CDIS_SELECTED, CDRF_NOTIFYITEMDRAW,
-            CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
-            InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
-            ODT_COMBOBOX, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS, TBM_SETPOS, TBM_SETRANGEMAX,
-            TBM_SETRANGEMIN, TBS_NOTICKS,
+            CDDS_ITEMPREPAINT, CDDS_POSTPAINT, CDDS_PREPAINT, CDIS_HOT, CDIS_SELECTED,
+            CDRF_NOTIFYITEMDRAW, CDRF_NOTIFYPOSTPAINT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT,
+            ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT,
+            NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODT_COMBOBOX, TBCD_CHANNEL, TBCD_THUMB, TBCD_TICS,
+            TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS,
         },
         Input::KeyboardAndMouse::{
-            EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture,
-            SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_OEM_4,
-            VK_OEM_5, VK_OEM_6, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+            EnableWindow, GetCapture, GetDoubleClickTime, GetFocus, GetKeyState, IsWindowEnabled,
+            ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
+            VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::*,
     },
@@ -129,6 +130,7 @@ struct State {
     edit: HBRUSH,
     title_font: HFONT,
     caption_font: HFONT,
+    paint_cache: PaintCache,
 }
 
 fn make_preview_bg(mode: usize) -> Vec<[f32; 4]> {
@@ -444,6 +446,12 @@ unsafe fn sync_enabled(w: HWND, s: &State) {
 
 unsafe fn build(w: HWND, s: &mut State) {
     unsafe {
+        let prev_focus = GetFocus();
+        let prev_focus_id = if !prev_focus.is_null() && IsChild(w, prev_focus) != 0 {
+            Some(GetDlgCtrlID(prev_focus))
+        } else {
+            None
+        };
         s.sync = true;
         if !s.tooltip.is_null() {
             DestroyWindow(s.tooltip);
@@ -475,11 +483,13 @@ unsafe fn build(w: HWND, s: &mut State) {
             let v = model::get(&s.draft, field.id);
             match field.kind {
                 Kind::Toggle => {
+                    let on = matches!(v, Value::Toggle(true));
+                    let a11y_title = format!("{}: {}", field.label, if on { "On" } else { "Off" });
                     let h = add_dynamic_ctrl(
                         w,
                         s,
                         "BUTTON",
-                        "",
+                        &a11y_title,
                         id,
                         [712, y + 1, 96, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
@@ -604,6 +614,7 @@ unsafe fn build(w: HWND, s: &mut State) {
                         [922, y + 1, 62, 23],
                         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
                     );
+                    SetWindowLongPtrW(eh, GWLP_USERDATA, 1);
                     win_theme::attach_edit_enhancements(eh, w, edit, WM_APP_EDIT_ENTER);
                     if let Value::Number(val) = v {
                         text(w, edit, &model::format_number(val));
@@ -627,11 +638,17 @@ unsafe fn build(w: HWND, s: &mut State) {
                     }
                 }
                 Kind::Color => {
+                    let hex = if let Value::Color(c) = v {
+                        model::format_hex(c)
+                    } else {
+                        String::new()
+                    };
+                    let swatch_title = format!("{} color {}", field.label, hex);
                     let h = add_dynamic_ctrl(
                         w,
                         s,
                         "BUTTON",
-                        "",
+                        &swatch_title,
                         id,
                         [712, y + 1, 46, 24],
                         WS_TABSTOP | BS_OWNERDRAW as u32,
@@ -646,11 +663,6 @@ unsafe fn build(w: HWND, s: &mut State) {
                         ),
                     );
 
-                    let hex = if let Value::Color(c) = v {
-                        model::format_hex(c)
-                    } else {
-                        String::new()
-                    };
                     let eh = add_dynamic_ctrl(
                         w,
                         s,
@@ -682,11 +694,12 @@ unsafe fn build(w: HWND, s: &mut State) {
                 }
             }
 
+            let reset_title = format!("Reset {}", field.label);
             let rh = add_dynamic_ctrl(
                 w,
                 s,
                 "BUTTON",
-                "R",
+                &reset_title,
                 reset_id,
                 [1020, y + 1, 24, 24],
                 WS_TABSTOP | BS_OWNERDRAW as u32,
@@ -711,6 +724,20 @@ unsafe fn build(w: HWND, s: &mut State) {
         register_static_tooltips(w, s.tooltip);
         sync_enabled(w, s);
         s.sync = false;
+        if IsWindowVisible(w) != 0
+            && let Some(fid) = prev_focus_id
+        {
+            let cur = GetFocus();
+            if cur.is_null() || cur == w {
+                let target = GetDlgItem(w, fid);
+                let fallback = GetDlgItem(w, ID_TAB_BASE + s.page as i32);
+                if !target.is_null() && IsWindowEnabled(target) != 0 {
+                    SetFocus(target);
+                } else if !fallback.is_null() {
+                    SetFocus(fallback);
+                }
+            }
+        }
         InvalidateRect(w, std::ptr::null(), 0);
     }
 }
@@ -722,8 +749,8 @@ unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
                 ID_PRESET_COMBO,
                 "Switch saved preset, My Default, or Text Look with live preview",
             ),
-            (ID_PRESET_PREV, "Previous preset or look"),
-            (ID_PRESET_NEXT, "Next preset or look"),
+            (ID_PRESET_PREV, "Previous preset or look (Alt+Left)"),
+            (ID_PRESET_NEXT, "Next preset or look (Alt+Right)"),
             (
                 ID_MANAGE_PRESETS,
                 "Open Manage Presets (save, rename, duplicate, Set Default)",
@@ -780,7 +807,9 @@ unsafe fn sync_binding_controls(w: HWND, s: &mut State, b_idx: usize) {
                 }
                 text(w, b.edit, &model::format_number(val));
             }
-            (Kind::Toggle, Value::Toggle(_)) => {
+            (Kind::Toggle, Value::Toggle(on)) => {
+                let a11y_title = format!("{}: {}", b.field.label, if on { "On" } else { "Off" });
+                SetDlgItemTextW(w, b.id, wide(&a11y_title).as_ptr());
                 let h = GetDlgItem(w, b.id);
                 if !h.is_null() {
                     InvalidateRect(h, std::ptr::null(), 0);
@@ -800,7 +829,10 @@ unsafe fn sync_binding_controls(w: HWND, s: &mut State, b_idx: usize) {
                 }
             }
             (Kind::Color, Value::Color(c)) => {
-                text(w, b.edit, &model::format_hex(c));
+                let hex = model::format_hex(c);
+                let swatch_title = format!("{} color {hex}", b.field.label);
+                SetDlgItemTextW(w, b.id, wide(&swatch_title).as_ptr());
+                text(w, b.edit, &hex);
                 let h = GetDlgItem(w, b.id);
                 if !h.is_null() {
                     InvalidateRect(h, std::ptr::null(), 0);
@@ -848,6 +880,18 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
     }
 }
 
+unsafe fn focus_invalid_edit(w: HWND, eid: i32) {
+    unsafe {
+        if IsWindowVisible(w) != 0 {
+            let eh = GetDlgItem(w, eid);
+            if !eh.is_null() && IsWindowEnabled(eh) != 0 {
+                SetFocus(eh);
+                SendMessageW(eh, EM_SETSEL, 0, -1);
+            }
+        }
+    }
+}
+
 unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
     unsafe {
         let prev = s.draft.clone();
@@ -860,24 +904,26 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
             if SendDlgItemMessageW(w, b.edit, EM_GETMODIFY, 0, 0) == 0 {
                 continue;
             }
-            match b.field.kind {
+            let res: Result<(), String> = match b.field.kind {
                 Kind::Number(..) => {
-                    let value = model::parse_numeric_input(&value_text(w, b.edit), b.field.unit())
-                        .ok_or_else(|| format!("{}: enter a valid number", b.field.label))?;
-                    model::set(&mut candidate, b.field.id, Value::Number(value))
-                        .map_err(|e| format!("{}: {e}", b.field.label))?;
-                    modified_edits.push(b.edit);
+                    match model::parse_numeric_input(&value_text(w, b.edit), b.field.unit()) {
+                        Some(value) => model::set(&mut candidate, b.field.id, Value::Number(value))
+                            .map_err(|e| format!("{}: {e}", b.field.label)),
+                        None => Err(format!("{}: enter a valid number", b.field.label)),
+                    }
                 }
-                Kind::Color => {
-                    let c = model::parse_hex_or_rgb(&value_text(w, b.edit)).ok_or_else(|| {
-                        format!("{}: enter #RRGGBB, rgb(), or R,G,B", b.field.label)
-                    })?;
-                    model::set(&mut candidate, b.field.id, Value::Color(c))
-                        .map_err(|e| format!("{}: {e}", b.field.label))?;
-                    modified_edits.push(b.edit);
-                }
-                _ => {}
+                Kind::Color => match model::parse_hex_or_rgb(&value_text(w, b.edit)) {
+                    Some(c) => model::set(&mut candidate, b.field.id, Value::Color(c))
+                        .map_err(|e| format!("{}: {e}", b.field.label)),
+                    None => Err(format!("{}: enter #RRGGBB, rgb(), or R,G,B", b.field.label)),
+                },
+                _ => Ok(()),
+            };
+            if let Err(err) = res {
+                focus_invalid_edit(w, b.edit);
+                return Err(err);
             }
+            modified_edits.push(b.edit);
         }
         if !modified_edits.is_empty() {
             s.draft = candidate;
@@ -895,7 +941,8 @@ fn render_snapshot_bgra(
     src: &Preset,
     preview_bg: &[[f32; 4]],
     cache: &mut LabelCache,
-) -> Result<Vec<u8>, String> {
+    pixels: &mut Vec<u8>,
+) -> Result<(), String> {
     let mut settings = src.settings.clone();
     settings.show_mask = false;
     settings.alpha_layer = false;
@@ -954,34 +1001,44 @@ fn render_snapshot_bgra(
     }
     let out = core::render_prepared(preview_bg, 640, 400, &settings, &a, || true)
         .map_err(|e| format!("Preview: {e:?}"))?;
-    let mut pixels = Vec::with_capacity(640 * 400 * 4);
-    for p in out.pixels {
-        pixels.extend([p[2], p[1], p[0], 1.].map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
+    pixels.resize(out.pixels.len() * 4, 255);
+    for (p, dst) in out
+        .pixels
+        .iter()
+        .zip(pixels.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = (p[2].clamp(0., 1.) * 255.).round() as u8;
+        dst[1] = (p[1].clamp(0., 1.) * 255.).round() as u8;
+        dst[2] = (p[0].clamp(0., 1.) * 255.).round() as u8;
+        dst[3] = 255;
     }
-    Ok(pixels)
+    Ok(())
+}
+
+fn active_display_pixels(s: &State) -> &[u8] {
+    match s.compare_mode {
+        CompareMode::Draft => &s.draft_pixels,
+        CompareMode::Original => {
+            if s.orig_pixels.is_empty() {
+                &s.draft_pixels
+            } else {
+                &s.orig_pixels
+            }
+        }
+        CompareMode::Split => &s.pixels,
+    }
 }
 
 fn compose_display_pixels(s: &mut State) {
-    match s.compare_mode {
-        CompareMode::Draft => {
-            s.pixels.clone_from(&s.draft_pixels);
-        }
-        CompareMode::Original => {
-            if s.orig_pixels.is_empty() {
-                s.pixels.clone_from(&s.draft_pixels);
-            } else {
-                s.pixels.clone_from(&s.orig_pixels);
-            }
-        }
-        CompareMode::Split => {
-            s.pixels = model::composite_split_preview(
-                &s.orig_pixels,
-                &s.draft_pixels,
-                640,
-                400,
-                s.split_ratio,
-            );
-        }
+    if s.compare_mode == CompareMode::Split {
+        model::composite_split_preview_into(
+            &s.orig_pixels,
+            &s.draft_pixels,
+            640,
+            400,
+            s.split_ratio,
+            &mut s.pixels,
+        );
     }
 }
 
@@ -993,11 +1050,11 @@ fn preview(s: &mut State) -> Result<(), String> {
     if s.compare_mode != CompareMode::Draft
         && (s.orig_pixels.is_empty() || s.orig_bg_mode != s.backdrop)
     {
-        s.orig_pixels = render_snapshot_bgra(&s.initial, &s.preview_bg, &mut s.cache)?;
+        render_snapshot_bgra(&s.initial, &s.preview_bg, &mut s.cache, &mut s.orig_pixels)?;
         s.orig_bg_mode = s.backdrop;
     }
     if s.compare_mode != CompareMode::Original || s.draft_pixels.is_empty() {
-        s.draft_pixels = render_snapshot_bgra(&s.draft, &s.preview_bg, &mut s.cache)?;
+        render_snapshot_bgra(&s.draft, &s.preview_bg, &mut s.cache, &mut s.draft_pixels)?;
     }
     compose_display_pixels(s);
     Ok(())
@@ -1013,7 +1070,19 @@ unsafe fn schedule(w: HWND) {
 unsafe fn draw_trackbar_custom(w: HWND, s: &State, nm: &mut NMCUSTOMDRAW) -> isize {
     unsafe {
         match nm.dwDrawStage {
-            CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW as isize,
+            CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
+            CDDS_POSTPAINT => {
+                let ctrl = nm.hdr.hwndFrom;
+                if IsWindowEnabled(ctrl) != 0
+                    && GetFocus() == ctrl
+                    && (SendMessageW(ctrl, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS) == 0
+                {
+                    let mut rc = RECT::default();
+                    GetClientRect(ctrl, &mut rc);
+                    win_theme::draw_focus_ring(nm.hdc, rc, 6);
+                }
+                CDRF_SKIPDEFAULT as isize
+            }
             CDDS_ITEMPREPAINT => match nm.dwItemSpec as u32 {
                 TBCD_TICS => CDRF_SKIPDEFAULT as isize,
                 TBCD_CHANNEL => {
@@ -1173,7 +1242,8 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         // Preview viewport (exact 1.6:1 aspect ratio: 496 x 310)
         let frame = sr(35, 119, 498, 312);
         win_theme::rounded_rect(dc, frame, 6, BG, Some(VIEWPORT_BORDER));
-        if !s.pixels.is_empty() {
+        let disp = active_display_pixels(s);
+        if !disp.is_empty() {
             let r = sr(36, 120, 496, 310);
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -1198,14 +1268,14 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
                 0,
                 640,
                 400,
-                s.pixels.as_ptr().cast(),
+                disp.as_ptr().cast(),
                 &info,
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
         }
         if s.compare_mode == CompareMode::Split {
-            let orig_tag = sr(42, 126, 44, 16);
+            let orig_tag = sr(42, 126, 50, 18);
             win_theme::rounded_rect(dc, orig_tag, 4, BG, Some(PANEL_BORDER));
             win_theme::draw_text(
                 dc,
@@ -1214,7 +1284,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
                 TEXT_SECONDARY,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
-            let draft_tag = sr(482, 126, 44, 16);
+            let draft_tag = sr(476, 126, 50, 18);
             win_theme::rounded_rect(dc, draft_tag, 4, BG, Some(PANEL_BORDER));
             win_theme::draw_text(
                 dc,
@@ -1776,10 +1846,29 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 KillTimer(w, PREVIEW_TIMER_ID);
                 0
             }
+            WM_NCDESTROY => {
+                KillTimer(w, PREVIEW_TIMER_ID);
+                SetWindowLongPtrW(w, GWLP_USERDATA, 0);
+                0
+            }
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lp as *mut MINMAXINFO);
-                mmi.ptMinTrackSize.x = 760;
-                mmi.ptMinTrackSize.y = 470;
+                let dpi = win_theme::window_dpi(w);
+                let mut min_w = (840 * dpi + 48) / 96;
+                let mut min_h = (520 * dpi + 48) / 96;
+                let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..std::mem::zeroed()
+                };
+                if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    let work_w = (mi.rcWork.right - mi.rcWork.left - 24).max(640);
+                    let work_h = (mi.rcWork.bottom - mi.rcWork.top - 24).max(420);
+                    min_w = min_w.min(work_w);
+                    min_h = min_h.min(work_h);
+                }
+                mmi.ptMinTrackSize.x = min_w;
+                mmi.ptMinTrackSize.y = min_h;
                 1
             }
             WM_DPICHANGED => {
@@ -1793,7 +1882,24 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     suggested.bottom - suggested.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                let base_font = SendMessageW(w, WM_GETFONT, 0, 0) as HFONT;
+                let next_title = win_theme::derive_font(base_font, 4, FW_SEMIBOLD as i32);
+                if !next_title.is_null() {
+                    if !s.title_font.is_null() {
+                        DeleteObject(s.title_font);
+                    }
+                    s.title_font = next_title;
+                }
+                let next_caption = win_theme::derive_font(base_font, -1, FW_NORMAL as i32);
+                if !next_caption.is_null() {
+                    if !s.caption_font.is_null() {
+                        DeleteObject(s.caption_font);
+                    }
+                    s.caption_font = next_caption;
+                }
+                reposition_layout(w, s);
                 win_theme::clamp_to_monitor_work_area(w, 12);
+                InvalidateRect(w, std::ptr::null(), 0);
                 1
             }
             WM_SIZE => {
@@ -1807,8 +1913,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     if GetCursorPos(&mut pt) != 0 && ScreenToClient(w, &mut pt) != 0 {
                         let vp = viewport_rect(w);
                         if PtInRect(&vp, pt) != 0 {
-                            SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
-                            return 1;
+                            let cur = win_theme::sizewe_cursor();
+                            if !cur.is_null() {
+                                SetCursor(cur);
+                                return 1;
+                            }
                         }
                     }
                 }
@@ -1821,9 +1930,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let vp = viewport_rect(w);
                     if PtInRect(&vp, POINT { x, y }) != 0 {
                         let now = std::time::Instant::now();
+                        let dbl_ms = u128::from(GetDoubleClickTime().max(200));
+                        let dbl_dx = (GetSystemMetrics(SM_CXDOUBLECLK) / 2).max(6);
                         let dbl = s.last_split_click.is_some_and(|(prev_t, prev_x)| {
-                            now.saturating_duration_since(prev_t).as_millis() <= 500
-                                && (x - prev_x).abs() <= 6
+                            now.saturating_duration_since(prev_t).as_millis() <= dbl_ms
+                                && (x - prev_x).abs() <= dbl_dx
                         });
                         if dbl {
                             s.last_split_click = None;
@@ -1859,9 +1970,13 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let x = (lp & 0xffff) as i16 as i32;
                     let vp = viewport_rect(w);
                     let span = (vp.right - vp.left).max(1) as f32;
+                    let prev_pct = (s.split_ratio * 100.0).round() as i32;
                     s.split_ratio = ((x - vp.left) as f32 / span).clamp(0.05, 0.95);
                     compose_display_pixels(s);
-                    sync_compare_ui(w, s);
+                    let next_pct = (s.split_ratio * 100.0).round() as i32;
+                    if next_pct != prev_pct {
+                        sync_compare_ui(w, s);
+                    }
                     InvalidateRect(w, &vp, 0);
                     return 1;
                 }
@@ -1900,7 +2015,8 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             WM_MEASUREITEM => {
                 let mis = &mut *(lp as *mut MEASUREITEMSTRUCT);
                 let (_, sy) = scale(w);
-                mis.itemHeight = (21.0 * sy).round().max(18.0) as u32;
+                let min_h = (win_theme::font_line_height(w) + 6).max(20);
+                mis.itemHeight = ((21.0 * sy).round() as i32).max(min_h) as u32;
                 1
             }
             WM_NOTIFY => {
@@ -2030,21 +2146,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let dc = BeginPaint(w, &mut ps);
                 let mut r = RECT::default();
                 GetClientRect(w, &mut r);
-                let mem = CreateCompatibleDC(dc);
-                let bitmap = CreateCompatibleBitmap(dc, r.right, r.bottom);
-                if !mem.is_null() && !bitmap.is_null() {
-                    let old = SelectObject(mem, bitmap);
+                if let Some(mem) = s.paint_cache.begin(dc, r.right, r.bottom) {
                     paint(w, s, mem);
-                    BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
+                    s.paint_cache.blit(dc, r.right, r.bottom);
                 } else {
                     paint(w, s, dc);
-                }
-                if !bitmap.is_null() {
-                    DeleteObject(bitmap);
-                }
-                if !mem.is_null() {
-                    DeleteDC(mem);
                 }
                 EndPaint(w, &ps);
                 1
@@ -2204,8 +2310,17 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         InvalidateRect(w, std::ptr::null(), 0);
                         return 1;
                     }
+                    let focus = GetFocus();
+                    let was_dynamic =
+                        !focus.is_null() && IsChild(w, focus) != 0 && GetDlgCtrlID(focus) >= 300;
                     s.page = next_page;
                     build(w, s);
+                    if was_dynamic && IsWindowVisible(w) != 0 {
+                        let tab_h = GetDlgItem(w, ID_TAB_BASE + s.page as i32);
+                        if !tab_h.is_null() {
+                            SetFocus(tab_h);
+                        }
+                    }
                     InvalidateRect(w, std::ptr::null(), 0);
                 }
                 1
@@ -2617,7 +2732,11 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             PostMessageW(dlg, WM_APP_TAB_STEP, if shift { 0 } else { 1 }, 0);
             return true;
         }
-        if in_edit && !ctrl && (wp == VK_UP as usize || wp == VK_DOWN as usize) {
+        if in_edit
+            && !ctrl
+            && (wp == VK_UP as usize || wp == VK_DOWN as usize)
+            && GetWindowLongPtrW(focus, GWLP_USERDATA) == 1
+        {
             let cid = GetDlgCtrlID(focus);
             let flags = (if wp == VK_UP as usize { 1isize } else { 0 })
                 | (if alt { 2 } else { 0 })
@@ -2776,6 +2895,7 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         edit: unsafe { CreateSolidBrush(color(EDIT)) },
         title_font: std::ptr::null_mut(),
         caption_font: std::ptr::null_mut(),
+        paint_cache: PaintCache::default(),
     });
     let t = model::dialog_template();
     unsafe {
@@ -2855,6 +2975,7 @@ mod tests {
             edit: unsafe { CreateSolidBrush(color(EDIT)) },
             title_font: std::ptr::null_mut(),
             caption_font: std::ptr::null_mut(),
+            paint_cache: PaintCache::default(),
         });
 
         let tmpl = hidden_dialog_template();
@@ -2963,7 +3084,46 @@ mod tests {
             SendMessageW(dlg, WM_APP_TAB_STEP, 0, 0);
             assert_eq!(state.borrow().page, 0);
 
+            // Accessible control names & numeric GWLP_USERDATA tagging hold on live Win32 HWNDs.
+            assert_eq!(
+                GetWindowLongPtrW(GetDlgItem(dlg, edit_id), GWLP_USERDATA),
+                1
+            );
+            let color_edit_id = state
+                .borrow()
+                .bindings
+                .iter()
+                .find(|b| matches!(b.field.kind, Kind::Color))
+                .expect("expected color binding on Text page")
+                .edit;
+            assert_eq!(
+                GetWindowLongPtrW(GetDlgItem(dlg, color_edit_id), GWLP_USERDATA),
+                0
+            );
+            let (toggle_id, toggle_reset_id) = {
+                let s = state.borrow();
+                let b = s
+                    .bindings
+                    .iter()
+                    .find(|b| matches!(b.field.kind, Kind::Toggle))
+                    .expect("expected toggle binding");
+                (b.id, b.reset_id)
+            };
+            assert!(value_text(dlg, toggle_id).contains(':'));
+            assert!(value_text(dlg, toggle_reset_id).starts_with("Reset "));
+
+            // MinTrackSize scales cleanly and stays non-degenerate.
+            let mut mmi = MINMAXINFO::default();
+            SendMessageW(
+                dlg,
+                WM_GETMINMAXINFO,
+                0,
+                (&mut mmi as *mut MINMAXINFO) as isize,
+            );
+            assert!(mmi.ptMinTrackSize.x >= 640 && mmi.ptMinTrackSize.y >= 420);
+
             DestroyWindow(dlg);
+            assert_eq!(IsWindow(dlg), 0);
         }
     }
 }

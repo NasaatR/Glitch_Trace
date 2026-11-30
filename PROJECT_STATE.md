@@ -1,5 +1,23 @@
 # GlitchTrace project state
 
+## v4.7.2 Wave 3 (Performance, GDI Lifecycle, WCAG 2.2 AA & Docs Sync) — 2026-11-30 (Antigravity)
+
+Compatible Wave 3 final polish, accessibility, lifecycle, and documentation pass building cleanly on `v4.7.1` (`d6743e8`, CI run `46327215812`).
+Version advances cleanly to `4.7.2` (`v4.7.2`, package prefix `GlitchTrace_v4.7.2`, Windows `4.7.2.0`, PiPL `4.7.2 Release build 0`); all previously issued `v4.6`, `v4.6.1`, `v4.6.2`, `v4.7`, and `v4.7.1` artifacts remain immutable. All 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` remain unchanged.
+
+### Wave 3 upgrades
+- **Performance & GDI / Buffer Lifecycle (`src/win_theme.rs`, `src/style_editor.rs`, `src/win_style.rs`, `src/win_color.rs`, `src/win_snapshot.rs`, `src/win_text.rs`, `src/win_presets.rs`):**
+  added reusable offscreen GDI `PaintCache` across `Style Studio`, `Color Picker`, `Settings Snapshot`, and `Edit Text/Template` (deleting GDI handles cleanly on `Drop`); cached `IDC_SIZEWE` split cursor (`sizewe_cursor`); added zero-allocation `composite_split_preview_into` and reused preview pixel buffers (`Draft`/`Original` skip 1 MB clones; Split drag skips redundant `SetDlgItemTextW` when integer `%` is unchanged); precomputed pure-hue gradient interpolation in `render_sv_bgra`; added explicit `WM_NCDESTROY` `GWLP_USERDATA` / `-21` clearing across all modal dialogs.
+- **WCAG 2.2 AA Contrast, Focus Appearance & Reflow (`src/win_theme.rs`, `src/win_style.rs`, `src/win_presets.rs`, `src/host.rs`):**
+  verified & updated theme tokens (`ACCENT` `0x265E92`, `ACCENT_HOVER` `0x2E6DA6` `4.78:1`, `TEXT_MUTED` `0x969696` `>= 4.66:1`, `EDIT_BORDER` / `TRACK_BORDER` `0x686868` `3.09:1`, `TAB_HOVER_BORDER` `0x787878`, `BUTTON_HOVER_BORDER` `0x888888`) with an automated WCAG 2.2 AA contrast invariant test while keeping all neutrals strictly `R=G=B`; upgraded `draw_focus_ring` to a dual-contrast 2px perimeter (`#F0F0F0` + `#121212`); added trackbar keyboard focus rings (`CDDS_POSTPAINT` + `WM_QUERYUISTATE`); added descriptive UIA window titles on toggles, swatches, and reset buttons; preserved focus across dynamic `build()` rebuilds (`Ctrl+Tab`/`Undo`/`Redo`/`Reset`); tagged numeric `EDIT` boxes (`GWLP_USERDATA == 1`) so Color Hex fields keep `Up`/`Down` cursor navigation; focused & selected invalid edits on `Apply` errors; added DPI-scaled `WM_GETMINMAXINFO` (`window_dpi`), `WM_DPICHANGED` font refresh, non-clipping `WM_MEASUREITEM`, OS `GetDoubleClickTime`/`SM_CXDOUBLECLK` split reset timing, `Ctrl+Enter`/`Ctrl+S` quick-apply in Manage Presets, and explicit AE main owner HWND in `Params::ManagePresets`.
+- **Documentation & Checks:**
+  streamlined `README.md` with clear **Settings Snapshot Copy / Paste & Defaults Workflow** and updated `docs/RELEASE_NOTES.md`, `docs/INSTALL-NOTICE.txt`, `.github/workflows/windows.yml`, and `installer/version.iss`.
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **154 Rust tests** (23 unit + 131 integration across 23 non-empty suites, including automated WCAG 2.2 AA luminance/contrast + `PaintCache` test, `render_sv_bgra` hue parity test, `composite_split_preview_into` buffer reuse test, and live HWND accessible title/`GWLP_USERDATA`/`WM_GETMINMAXINFO` checks), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.2-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.2-es3.json`), release DLL link (3,277,785 bytes, SHA-256 `59a4d47a7d0d44a61952f697f980e1f8a1cb1b7ac605314b2745dda89d9f5de8`), `tools/verify_pe.py --version 4.7.2`, and `tools/check_windows_load.py` passed.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.2` sync: pending push on `origin/main`.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
+
 ## v4.7.1 Wave 2 (Split A/B Wipe, Stepping & Hardening) — 2026-11-30 (Antigravity)
 
 Compatible Wave 2 UX & validation hardening release building cleanly on `v4.7` (`a0657b7`, CI run `46325698437`).

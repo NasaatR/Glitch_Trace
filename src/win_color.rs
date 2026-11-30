@@ -2,8 +2,8 @@
 use crate::{
     style_editor::{format_hex, hsv_to_rgb, parse_hex_or_rgb, rgb_to_hsv},
     win_theme::{
-        self, BG, ButtonKind, EDIT, PANEL_BORDER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-        VIEWPORT_BORDER, color, wide,
+        self, BG, ButtonKind, EDIT, PANEL_BORDER, PaintCache, TEXT_MUTED, TEXT_PRIMARY,
+        TEXT_SECONDARY, VIEWPORT_BORDER, color, wide,
     },
 };
 use std::{
@@ -75,6 +75,7 @@ struct State {
     edit_brush: HBRUSH,
     caption_font: HFONT,
     tooltip: HWND,
+    paint_cache: PaintCache,
 }
 
 impl Drop for State {
@@ -97,18 +98,25 @@ impl Drop for State {
 }
 
 fn render_sv_bgra(hue: f32, w: usize, h: usize, out: &mut Vec<u8>) {
-    out.clear();
     out.resize(w * h * 4, 255);
+    let pure = hsv_to_rgb(hue, 1.0, 1.0);
+    let (hr, hg, hb) = (
+        f32::from(pure[0]) / 255.0,
+        f32::from(pure[1]) / 255.0,
+        f32::from(pure[2]) / 255.0,
+    );
+    let h_denom = h.saturating_sub(1).max(1) as f32;
+    let w_denom = w.saturating_sub(1).max(1) as f32;
     for y in 0..h {
-        let val = 1.0 - (y as f32 / (h.saturating_sub(1).max(1)) as f32);
-        for x in 0..w {
-            let sat = x as f32 / (w.saturating_sub(1).max(1)) as f32;
-            let [r, g, b] = hsv_to_rgb(hue, sat, val);
-            let idx = (y * w + x) * 4;
-            out[idx] = b;
-            out[idx + 1] = g;
-            out[idx + 2] = r;
-            out[idx + 3] = 255;
+        let val = (1.0 - (y as f32 / h_denom)) * 255.0;
+        let row = &mut out[y * w * 4..(y + 1) * w * 4];
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let sat = x as f32 / w_denom;
+            let base = 1.0 - sat;
+            px[0] = (val * (base + sat * hb)).round().clamp(0.0, 255.0) as u8;
+            px[1] = (val * (base + sat * hg)).round().clamp(0.0, 255.0) as u8;
+            px[2] = (val * (base + sat * hr)).round().clamp(0.0, 255.0) as u8;
+            px[3] = 255;
         }
     }
 }
@@ -613,6 +621,10 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 win_theme::end_modal_dialog(w, 2);
                 1
             }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(w, GWLP_USERDATA, 0);
+                0
+            }
             WM_ERASEBKGND => 1,
             WM_CTLCOLORDLG => s.bg_brush as isize,
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
@@ -645,21 +657,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let dc = BeginPaint(w, &mut ps);
                 let mut r = RECT::default();
                 GetClientRect(w, &mut r);
-                let mem = CreateCompatibleDC(dc);
-                let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
-                if !mem.is_null() && !bmp.is_null() {
-                    let old = SelectObject(mem, bmp);
+                if let Some(mem) = s.paint_cache.begin(dc, r.right, r.bottom) {
                     paint(w, &s, mem);
-                    BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
+                    s.paint_cache.blit(dc, r.right, r.bottom);
                 } else {
                     paint(w, &s, dc);
-                }
-                if !bmp.is_null() {
-                    DeleteObject(bmp);
-                }
-                if !mem.is_null() {
-                    DeleteDC(mem);
                 }
                 EndPaint(w, &ps);
                 1
@@ -895,6 +897,7 @@ pub(crate) fn pick(
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
         caption_font: std::ptr::null_mut(),
         tooltip: std::ptr::null_mut(),
+        paint_cache: PaintCache::default(),
     });
     let t = dialog_template();
     unsafe {
@@ -929,5 +932,22 @@ mod tests {
         assert_eq!(&sv[tr..tr + 4], &[0, 255, 0, 255]);
         let bl = 31 * 32 * 4;
         assert_eq!(&sv[bl..bl + 4], &[0, 0, 0, 255]);
+
+        // Precomputed hue optimization matches hsv_to_rgb within 1 LSB across hues & samples.
+        for hue in [0.0f32, 42.5, 180.0, 275.0, 330.0] {
+            render_sv_bgra(hue, 16, 16, &mut sv);
+            for y in [0usize, 5, 11, 15] {
+                let val = 1.0 - (y as f32 / 15.0);
+                for x in [0usize, 4, 10, 15] {
+                    let sat = x as f32 / 15.0;
+                    let [r, g, b] = hsv_to_rgb(hue, sat, val);
+                    let idx = (y * 16 + x) * 4;
+                    assert!(sv[idx].abs_diff(b) <= 1);
+                    assert!(sv[idx + 1].abs_diff(g) <= 1);
+                    assert!(sv[idx + 2].abs_diff(r) <= 1);
+                    assert_eq!(sv[idx + 3], 255);
+                }
+            }
+        }
     }
 }

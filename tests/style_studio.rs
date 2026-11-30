@@ -392,4 +392,20 @@ fn wave2_ux_stress_units_stepping_rgba8_split_and_responsive_bounds() {
         assert!(preview[2] <= inspector[0]);
         assert!(inspector[2] <= cw && inspector[3] <= ch);
     }
+
+    // In-place split composition reuses destination capacity without reallocating per drag tick.
+    let mut reusable = Vec::with_capacity(w * h * 4);
+    let ptr_before = reusable.as_ptr();
+    let cap_before = reusable.capacity();
+    glitchtrace::style_editor::composite_split_preview_into(
+        &orig,
+        &draft,
+        w,
+        h,
+        0.35,
+        &mut reusable,
+    );
+    assert_eq!(reusable.len(), w * h * 4);
+    assert_eq!(reusable.as_ptr(), ptr_before);
+    assert_eq!(reusable.capacity(), cap_before);
 }

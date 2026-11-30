@@ -883,27 +883,32 @@ pub fn scale_virtual_rect(client_w: i32, client_h: i32, r: [i32; 4]) -> [i32; 4]
     [left, top, right.max(left + 1), bottom.max(top + 1)]
 }
 
-/// Composites an interactive A/B split-wipe BGRA buffer (Original on left, Draft on right) with a crisp R=G=B divider.
-pub fn composite_split_preview(
+/// Composites an interactive A/B split-wipe BGRA buffer in place into `out`, avoiding 1 MB allocations during drags.
+pub fn composite_split_preview_into(
     orig_bgra: &[u8],
     draft_bgra: &[u8],
     w: usize,
     h: usize,
     split_ratio: f32,
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+) {
     let expected = w.saturating_mul(h).saturating_mul(4);
     if w == 0 || h == 0 || orig_bgra.len() != expected || draft_bgra.len() != expected {
-        return draft_bgra.to_vec();
+        out.clear();
+        out.extend_from_slice(draft_bgra);
+        return;
     }
     let ratio = split_ratio.clamp(0.05, 0.95);
     let split_x = ((w as f32) * ratio).round() as usize;
     let split_x = split_x.clamp(1, w.saturating_sub(1));
-    let mut out = draft_bgra.to_vec();
+    out.resize(expected, 0);
     let row_bytes = w * 4;
     let left_bytes = split_x * 4;
     for y in 0..h {
         let row = y * row_bytes;
         out[row..row + left_bytes].copy_from_slice(&orig_bgra[row..row + left_bytes]);
+        out[row + left_bytes..row + row_bytes]
+            .copy_from_slice(&draft_bgra[row + left_bytes..row + row_bytes]);
         let shadow_x = split_x.saturating_sub(1);
         let s_idx = row + shadow_x * 4;
         out[s_idx..s_idx + 4].copy_from_slice(&[0x12, 0x12, 0x12, 255]);
@@ -925,6 +930,18 @@ pub fn composite_split_preview(
             out[px..px + 4].copy_from_slice(&[val, val, val, 255]);
         }
     }
+}
+
+/// Composites an interactive A/B split-wipe BGRA buffer (Original on left, Draft on right) with a crisp R=G=B divider.
+pub fn composite_split_preview(
+    orig_bgra: &[u8],
+    draft_bgra: &[u8],
+    w: usize,
+    h: usize,
+    split_ratio: f32,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(draft_bgra.len());
+    composite_split_preview_into(orig_bgra, draft_bgra, w, h, split_ratio, &mut out);
     out
 }
 

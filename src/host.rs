@@ -1691,7 +1691,21 @@ impl AdobePluginGlobal for Plugin {
                 let action=p.type_at(param_index);
                 let result:Result<Option<Preset>,String>=(||{
                     match action {
-                        Params::ManagePresets=>crate::win_presets::manage(snapshot(p).map_err(|e|format!("Read current settings: {e:?}"))?),
+                        Params::ManagePresets => {
+                            let owner = ae::aegp::suites::Utility::new()
+                                .and_then(|u| u.main_hwnd())
+                                .unwrap_or(std::ptr::null_mut());
+                            if owner.is_null() {
+                                crate::win_presets::manage(
+                                    snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
+                                )
+                            } else {
+                                crate::win_presets::manage_with_owner(
+                                    snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
+                                    owner.cast(),
+                                )
+                            }
+                        }
                         Params::RestoreDefault=>Ok(Some(Preset::default())),
                         Params::PasteSettings=>Ok(Some(Preset::from_json(read_text()?.as_bytes())?)),
                         _=>unreachable!(),
