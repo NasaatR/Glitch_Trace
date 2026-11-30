@@ -15,7 +15,12 @@ Version advances cleanly to `4.7.1` (`v4.7.1`, package prefix `GlitchTrace_v4.7.
 
 ### Checks & open host gates
 - Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **153 Rust tests** (22 unit + 131 integration tests across 23 non-empty suites, including headless Win32 `CreateDialogIndirectParamW` `EN_KILLFOCUS`/`EM_GETMODIFY`/Split Wipe HWND test and 4-area Wave 2 stress tests), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.1-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.1-es3.json`), release DLL link (3,269,687 bytes, SHA-256 `a64878e16365ed92ae3516946a7a46ba842c4a1fa0cd99693ecb107a6bcbe143`), `tools/verify_pe.py --version 4.7.1`, and `tools/check_windows_load.py` passed.
-- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.1` sync: triggered on `origin/main` push (results appended on completion).
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.1` sync: passed (`46327215812` on commit `94d05785b46050da6c6f46710f3522d03a28c5ff`, 3m11s, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46327215812`).
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.1`:
+  - `GlitchTrace_v4.7.1_Setup.exe`: SHA-256 `28c3cfdf0edaf0064c76f38fb19bb66a7b73561fee9336b3be69ed256f7f3ecd` (2,776,534 bytes)
+  - `GlitchTrace_v4.7.1_Portable.zip`: SHA-256 `12ef38ce73c181e843392cc84e9a95fcdeb280fc50432afc2e7c50752c8bbcda` (1,267,655 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `53486d712f0e65c3f24e99b31537c09277f288105fafb09f6f0945d0b6cc91b2` (1,500,672 bytes; local `verify_pe.py --version 4.7.1` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `24fe9bf88e24e50c16defcaf12f2a03d5ac6ac4086fb836f754932f121a20e41` (352,768 bytes)
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
 
 ## v4.7 Wave 2 — Preset Switcher, power-user Win32 navigation, precision & high-DPI hardening — 2026-11-30 (Antigravity)
