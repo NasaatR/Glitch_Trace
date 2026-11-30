@@ -15,7 +15,12 @@ Version advances cleanly to `4.7.2` (`v4.7.2`, package prefix `GlitchTrace_v4.7.
 
 ### Checks & open host gates
 - Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **154 Rust tests** (23 unit + 131 integration across 23 non-empty suites, including automated WCAG 2.2 AA luminance/contrast + `PaintCache` test, `render_sv_bgra` hue parity test, `composite_split_preview_into` buffer reuse test, and live HWND accessible title/`GWLP_USERDATA`/`WM_GETMINMAXINFO` checks), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.2-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.2-es3.json`), release DLL link (3,277,785 bytes, SHA-256 `59a4d47a7d0d44a61952f697f980e1f8a1cb1b7ac605314b2745dda89d9f5de8`), `tools/verify_pe.py --version 4.7.2`, and `tools/check_windows_load.py` passed.
-- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.2` sync: pending push on `origin/main`.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.2` sync: passed (`46328640615` on commit `1bad6b02889f1d8f6a2ed68a3aa9a1fc95d7ad85`, 2m26s, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46328640615`).
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.2`:
+  - `GlitchTrace_v4.7.2_Setup.exe`: SHA-256 `2c1b359068a5e9fcb31b02eac4b635c92a06df692bf4e94d78815403ee7c308d` (2,780,374 bytes)
+  - `GlitchTrace_v4.7.2_Portable.zip`: SHA-256 `4e49b3a53b17ea37a82da404c04650f509cba4d154b2b066f75f8ae7342ceb40` (1,274,145 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `f0277edacb2d624be4019447f050e80156bff1ca1f8dbaef0ae1908fe59d2d8f` (1,506,816 bytes; local `verify_pe.py --version 4.7.2` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `0423890fcdd567d5cde52ddddef6f6541cd50a1e12097acae367e304682d5084` (352,768 bytes)
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
 
 ## v4.7.1 Wave 2 (Split A/B Wipe, Stepping & Hardening) — 2026-11-30 (Antigravity)
