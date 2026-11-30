@@ -1,8 +1,14 @@
 # GlitchTrace
 
+[![Windows validation](https://github.com/NasaatR/Glitch_Trace/actions/workflows/windows.yml/badge.svg)](https://github.com/NasaatR/Glitch_Trace/actions/workflows/windows.yml)
+![Version](https://img.shields.io/badge/version-v4.7.5-265E92)
+![Platform](https://img.shields.io/badge/Setup-Windows%2011%20x64-1b1b1b)
+![Host](https://img.shields.io/badge/After%20Effects-25.6%20%2F%2026.x-1b1b1b)
+[![License: MIT](https://img.shields.io/badge/license-MIT-1b1b1b)](LICENSE)
+
 Native After Effects CPU SmartFX plugin (`Effects > Nasaat > GlitchTrace`) that detects color regions and renders HUD bounding boxes, coordinate/template readouts, center markers, motion trails, curved connections, arrows, and full-range After Effects Null animations. Made by Nasaat.
 
-Current source is **v4.7.4** (nested **Settings Snapshot** store/default sync in **Manage Presets**, live preview sync when tab-switching with pending edits, strict `PiPL -> 16000` PE hierarchy checks, and Wave 4 **Apply Look** / **Multi-Preset Packs** / **Sample Scenes** / sanitized diagnostics on top of `v4.7.3`). Core, Windows native link, PE/PiPL, LoadLibrary, and installer packaging pass; **actual After Effects execution, the prior post-Null crash retest, GPU/MFR, and reference parity remain open** (see [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md)).
+Current source is **v4.7.5** — non-destructive **Style Studio**, schema-1 **Settings Snapshots**, **Apply Look** visual merging, portable **Multi-Preset Packs**, Style Studio **Sample Scenes**, sanitized path-redacted diagnostics, and strict `PiPL -> 16000` PE checks. Core, Windows native link, PE/PiPL, LoadLibrary, and installer packaging pass; **actual After Effects execution, the prior post-Null crash retest, GPU/MFR, and reference parity remain open** (see [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md)).
 
 ---
 
@@ -65,9 +71,9 @@ Exchange looks cleanly across comps, machines, or chats using **allowlisted sche
 
 ## Install & Update
 
-Targets **Windows 10/11 x64** (`After Effects 25.6 / 26.x`). No Rust, Git, or SDK is needed to install.
+Setup targets **Windows 11 x64** (`10.0.22000+`, `After Effects 25.6 / 26.x`); manual extraction of `GlitchTrace.aex` from `Portable.zip` also supports **Windows 10 x64**. No Rust, Git, or SDK is needed to install.
 
-1. Close After Effects and run `GlitchTrace_v4.7.4_Setup.exe` (or extract `GlitchTrace_v4.7.4_Portable.zip` and copy `GlitchTrace.aex` to `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`).
+1. Close After Effects and run `GlitchTrace_v4.7.5_Setup.exe` (or extract `GlitchTrace_v4.7.5_Portable.zip` and copy `GlitchTrace.aex` alongside `LICENSE` and `third-party-licenses` to `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`).
 2. Setup updates `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`, retires older duplicate GlitchTrace copies, and preserves backups outside Adobe in `%ProgramData%\Nasaat\GlitchTrace\Recovery`.
 3. In AE, apply **Effects > Nasaat > GlitchTrace**, set **Key Color**, toggle **Show Mask** to tune **Threshold**, then disable **Show Mask**.
 4. For bug reports, click **Settings and Diagnostics > Copy Diagnostic Report** (auto-saves a fallback `.txt` if the clipboard is busy and reports AE scripting availability, active store health & duplicate `.aex` checks with redacted user paths) or run `glitchtrace-diagnostics.exe` (saves under `%LOCALAPPDATA%\GlitchTrace\Diagnostics`; zero telemetry or automatic uploads).
@@ -76,7 +82,7 @@ Targets **Windows 10/11 x64** (`After Effects 25.6 / 26.x`). No Rust, Git, or SD
 
 ## Development & Verified Checks
 
-Requires Rust (`1.88+`, locked `1.99.1`), Python 3.11+, Node.js (for Acorn ES3 JSX checks), and MSVC Build Tools + Inno Setup 6 (or MinGW-w64 for `tools/Build-Cross.py`).
+Requires Rust (`1.88+`, locked `1.99.1`), Python 3.11+, Node.js (for Acorn ES3 JSX checks), and MSVC Build Tools + Inno Setup 6 (or MinGW-w64 for `tools/Build-Cross.py`). No binary screenshots are checked into Git; render an offline CPU preview PPM locally with `cargo run --example render_fixture -- target/preview.ppm`.
 
 ```sh
 cargo fmt --all -- --check

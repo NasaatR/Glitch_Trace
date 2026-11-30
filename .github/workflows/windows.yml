@@ -30,7 +30,7 @@ jobs:
         run: ./tools/Build-Windows.ps1 -Offline -RunInstallerChecks
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: GlitchTrace_v4.7.4-validation-${{ github.sha }}
+          name: GlitchTrace_v4.7.5-validation-${{ github.sha }}
           path: |
             dist/*_Setup.exe
             dist/*_Portable.zip

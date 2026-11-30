@@ -1,0 +1,5 @@
+﻿{
+  "checks": 20,
+  "contract": "generated JSX import: forward/reverse transforms, source-index changes, keyframe sorting, legacy remap guard, complete comp-clock remap bake,125-frame animation,birth/death trims,ID4096,dedup,invalid clocks/lifetimes,rollback",
+  "after_effects_execution": "not run; Node contract mock only"
+}

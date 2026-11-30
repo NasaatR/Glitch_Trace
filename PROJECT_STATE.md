@@ -1,5 +1,21 @@
 # GlitchTrace project state
 
+## v4.7.5 Wave 5 (README Polish, OS-Target Accuracy & Test Hygiene) — 2026-11-30 (Antigravity)
+
+Compatible Wave 5 final documentation, badge, OS-target accuracy, and test-isolation polish building cleanly on `v4.7.4` (`645e0a6`, CI run `46348486621`).
+Version advances cleanly to `4.7.5` (`v4.7.5`, package prefix `GlitchTrace_v4.7.5`, Windows `4.7.5.0`, PiPL `4.7.5 Release build 0`); all previously issued `v4.6`, `v4.6.1`, `v4.6.2`, `v4.7`, `v4.7.1`, `v4.7.2`, `v4.7.3`, and `v4.7.4` artifacts remain immutable. All 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` remain unchanged.
+
+### Wave 5 upgrades
+- **Documentation, Badges & OS-Target Accuracy (`README.md`, `docs/RELEASE_NOTES.md`, `docs/INSTALL-NOTICE.txt`):**
+  added CI/version/platform/host/license badges to `README.md`, clarified Inno Setup **Windows 11 x64** (`MinVersion=10.0.22000`) vs manual `Portable.zip` `.aex` (**Windows 10/11 x64**) with bundled `LICENSE` + `third-party-licenses`, refined `README.md` intro prose, and documented offline CPU preview rendering (`cargo run --example render_fixture -- target/preview.ppm`).
+- **Test Isolation (`tests/presets.rs`):**
+  replaced process-ID static temp directory (`gt_wave2_presets_<pid>`) in `utf8_bom_snapshot_and_four_state_promote_to_default_roundtrip` with the module's atomic `temp()` helper (`AtomicU64` + `AlreadyExists` retry) and strict cleanup.
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **159 Rust tests** (27 unit + 132 integration across 23 non-empty suites), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, `cargo run --example render_fixture -- target/preview.ppm`, 20 generated-JSX Node contracts (`docs/validation/v4.7.5-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.5-es3.json`), release DLL link (`glitchtrace.dll` 3,366,661 bytes, SHA-256 `75779dbcf1ddd0426bf8eb85d29e8e6b2290d1d37e963bce4f294e2ba4123127`; `glitchtrace-diagnostics.exe` 1,838,631 bytes, SHA-256 `5f524a02ba9d45877c8800374d1029faff56b371c7acbef3ef7197aed57e12e3`), `tools/verify_pe.py --version 4.7.5`, and `tools/check_windows_load.py` passed.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.5` sync: pending push of `v4.7.5`.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
+
 ## v4.7.4 Wave 5 (Final Polish, Zero-Warning Lint/Build & Release Lock) — 2026-11-30 (Antigravity)
 
 Compatible Wave 5 final polish, edge-bug fixes, strict PE resource hierarchy lock, and documentation sync building cleanly on `v4.7.3` (`9ad2c86`, CI run `46345626387`).

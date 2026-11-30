@@ -1,4 +1,11 @@
-# GlitchTrace v4.7.4
+# GlitchTrace v4.7.5
+
+- **Documentation, Badges & Test Isolation (`README.md`, `tests/presets.rs`):** Added CI/version/platform/license badges, refined `README.md` feature/snapshot/shortcut tables, clarified Inno Setup **Windows 11 x64** (`MinVersion=10.0.22000`) vs manual `Portable.zip` `.aex` (**Windows 10/11 x64**) targets, documented offline preview rendering (`examples/render_fixture.rs`), and updated `tests/presets.rs` BOM roundtrip test to use the atomic `temp()` directory helper.
+- **Compatibility:** Preserved all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId`. Previously issued `v4.6`–`v4.7.4` artifacts remain immutable.
+
+Close AE and run `GlitchTrace_v4.7.5_Setup.exe` over the previous version. Actual Windows/AE execution and the reported post-create crash retest remain open; GPU/MFR/reference acceptance remain staged. Made by Nasaat.
+
+## Previous v4.7.4
 
 - **Nested Snapshot & Tab-Switch Edge Fixes (`src/win_presets.rs`, `src/win_snapshot.rs`, `src/win_style.rs`):** Synchronized **Manage Presets** (`Editor`/`Store` + `MyDefault` badges) when saving presets or changing `MyDefault.json` inside nested **Settings Snapshot** dialogs so subsequent preset edits never hit stale optimistic-lock errors; updated `Ctrl+Tab` / tab switches after unblurred inline numeric edits to schedule a fresh preview and exit `Original` compare mode automatically.
 - **Strict PE `PiPL -> 16000` Hierarchy Verification & Docs (`tools/verify_pe.py`, `README.md`):** Enforced exact `PiPL -> 16000` Windows PE resource ordering (rejecting inverted `16000 -> PiPL` layouts) in `tools/verify_pe.py`, and clarified manual `GlitchTrace_v4.7.4_Portable.zip` extraction vs `GlitchTrace_v4.7.4_Setup.exe` in `README.md`.

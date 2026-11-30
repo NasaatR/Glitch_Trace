@@ -208,9 +208,7 @@ fn rapid_sequential_saves_never_collide_on_pending_names() {
 
 #[test]
 fn utf8_bom_snapshot_and_four_state_promote_to_default_roundtrip() {
-    let base = std::env::temp_dir().join(format!("gt_wave2_presets_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
+    let base = temp();
     let legacy = base.join("MyDefault.json");
     let lib_path = base.join("Presets.json");
 
@@ -258,5 +256,5 @@ fn utf8_bom_snapshot_and_four_state_promote_to_default_roundtrip() {
         &edited
     ));
 
-    let _ = std::fs::remove_dir_all(&base);
+    fs::remove_dir_all(&base).unwrap();
 }

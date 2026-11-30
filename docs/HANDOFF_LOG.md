@@ -562,3 +562,14 @@ commit. See PROVENANCE and CONTINUE for recorded anchors and safe O/S/G comparis
 - Decisions/compatibility: `4.7.4` patch version; all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` preserved; issued `v4.6`–`v4.7.3` artifacts remain immutable.
 - Next: install/execute `v4.7.4` inside Adobe After Effects (`Effects > Nasaat > GlitchTrace`) for live host QA, nine-Null crash retest, GPU/MFR checks, and reference comparison.
 - Session: ready for next session; owner none.
+
+## 2026-11-30 — v4.7.5 Wave 5: README Polish, Badges, OS-Target Accuracy & Test Isolation — Antigravity
+
+- Observed base: `645e0a6` (`v4.7.4`, CI run `46348486621`).
+- Scope/result: executed final Wave 5 polish & verification: added CI/version/platform/host/license badges and clarified Inno Setup **Windows 11 x64** (`MinVersion=10.0.22000`) vs manual `Portable.zip` `.aex` (**Windows 10/11 x64**) + offline `render_fixture` instructions in `README.md`, updated `tests/presets.rs` BOM roundtrip test to use the atomic `temp()` helper, and bumped coherently to `4.7.5` while keeping `v4.6`–`v4.7.4` immutable.
+- Changed paths: `.github/workflows/windows.yml`, `Cargo.toml`, `Cargo.lock`, `installer/version.iss`, `README.md`, `PROJECT_STATE.md`, `docs/HANDOFF_LOG.md`, `docs/INSTALL-NOTICE.txt`, `docs/RELEASE_NOTES.md`, `docs/validation/v4.7.5-{es3,jsx-contract}.json`, `tests/presets.rs`.
+- Checks: local Windows x64 (`1.99.1` GNU + MinGW-w64) — 159 Rust tests (27 unit + 132 integration across 23 non-empty suites), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `release_version.py --check`, `check_parameter_compat.py`, 3 `test_handoff_pack.py` checks, `render_fixture`, 20 JSX Node contracts, Acorn 8.15.0 ES3, release DLL link (`3,366,661` bytes, SHA-256 `75779dbcf1ddd0426bf8eb85d29e8e6b2290d1d37e963bce4f294e2ba4123127`), `verify_pe.py --version 4.7.5`, and `check_windows_load.py` passed.
+- Host/reference evidence: local Windows DLL/HWND/unit/integration checks passed; remote `windows-2025` MSVC/installer CI pending push; actual After Effects execution remains open.
+- Decisions/compatibility: `4.7.5` patch version; all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` preserved; issued `v4.6`–`v4.7.4` artifacts remain immutable.
+- Next: verify remote `windows-2025` CI pass, sync verified CI packages to `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.5`, then execute `v4.7.5` inside Adobe After Effects (`Effects > Nasaat > GlitchTrace`) for live host QA, nine-Null crash retest, GPU/MFR checks, and reference comparison.
+- Session: ready for next session; owner none.
