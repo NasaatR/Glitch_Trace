@@ -286,3 +286,110 @@ fn extreme_bounds_all_zeros_and_sub_hundredth_precision_roundtrip_safely() {
         other => panic!("Unexpected VelocityScale value: {other:?}"),
     }
 }
+
+#[test]
+fn wave2_ux_stress_units_stepping_rgba8_split_and_responsive_bounds() {
+    use glitchtrace::params::Params;
+    use glitchtrace::style_editor::{
+        CompareMode, StepScale, composite_split_preview, parse_hex_or_rgb, parse_numeric_input,
+        scale_virtual_rect, step_numeric_value,
+    };
+
+    // Numeric input accepts matching units, comma decimals, and normalizes -0.
+    assert_eq!(parse_numeric_input("-0px", "px"), Some(0.0));
+    assert_eq!(parse_numeric_input(" 24,5 px ", "px"), Some(24.5));
+    assert_eq!(parse_numeric_input("1.25x", "x"), Some(1.25));
+    assert_eq!(parse_numeric_input("85 %", "%"), Some(85.0));
+    assert_eq!(parse_numeric_input("24%", "px"), None);
+
+    // Soft-bounded stepping supports Alt (0.1x), normal (1x), Shift (10x), and true hard bounds.
+    assert_eq!(
+        step_numeric_value(
+            Params::TextScale,
+            1.0,
+            (0.25, 4.0),
+            0.05,
+            1,
+            StepScale::Normal
+        ),
+        1.05
+    );
+    assert_eq!(
+        step_numeric_value(
+            Params::TextScale,
+            1.0,
+            (0.25, 4.0),
+            0.05,
+            1,
+            StepScale::Coarse
+        ),
+        1.5
+    );
+    assert_eq!(
+        step_numeric_value(
+            Params::TextScale,
+            1.0,
+            (0.25, 4.0),
+            0.05,
+            1,
+            StepScale::Fine
+        ),
+        1.005
+    );
+    assert_eq!(
+        step_numeric_value(
+            Params::TextScale,
+            0.26,
+            (0.1, 20.0),
+            0.05,
+            -1,
+            StepScale::Coarse
+        ),
+        0.1
+    );
+
+    // Non-finite or out-of-range inputs are rejected cleanly without mutating the preset.
+    let mut p = Preset::default();
+    let baseline = p.clone();
+    assert!(style_editor::set(&mut p, Params::TextScale, Value::Number(f64::NAN)).is_err());
+    assert!(style_editor::set(&mut p, Params::TextScale, Value::Number(f64::INFINITY)).is_err());
+    assert!(style_editor::set(&mut p, Params::TextScale, Value::Number(-5.0)).is_err());
+    assert!(glitchtrace::controls::same_values(&p, &baseline));
+
+    // 8-digit RGBA hex strings strip alpha cleanly while 7-digit garbage still fails.
+    assert_eq!(parse_hex_or_rgb("#11223380"), Some([0x11, 0x22, 0x33]));
+    assert_eq!(parse_hex_or_rgb("0xAABBCCFF"), Some([0xAA, 0xBB, 0xCC]));
+    assert_eq!(parse_hex_or_rgb("#1122334"), None);
+
+    // 3-way compare cycling & strictly monochrome split divider composition.
+    let mut mode = CompareMode::Draft;
+    mode = mode.cycle();
+    assert_eq!(mode, CompareMode::Split);
+    mode = mode.cycle();
+    assert_eq!(mode, CompareMode::Original);
+    mode = mode.cycle();
+    assert_eq!(mode, CompareMode::Draft);
+
+    let w = 24usize;
+    let h = 16usize;
+    let orig = [40u8, 40, 40, 255].repeat(w * h);
+    let draft = [180u8, 180, 180, 255].repeat(w * h);
+    let split = composite_split_preview(&orig, &draft, w, h, 0.5);
+    assert_eq!(split.len(), w * h * 4);
+    assert_eq!(&split[0..4], &[40, 40, 40, 255]);
+    let right = ((h / 2) * w + (w - 2)) * 4;
+    assert_eq!(&split[right..right + 4], &[180, 180, 180, 255]);
+    let mid = ((h / 2) * w + 12) * 4;
+    assert_eq!(split[mid], split[mid + 1]);
+    assert_eq!(split[mid + 1], split[mid + 2]);
+
+    // Minimum and expanded window sizes preserve positive, non-negative bounds inside client rects.
+    for (cw, ch) in [(760, 470), (1080, 624), (1440, 900)] {
+        let preview = scale_virtual_rect(cw, ch, [36, 120, 496, 310]);
+        let inspector = scale_virtual_rect(cw, ch, [560, 84, 496, 456]);
+        assert!(preview[2] > preview[0] && preview[3] > preview[1]);
+        assert!(inspector[2] > inspector[0] && inspector[3] > inspector[1]);
+        assert!(preview[2] <= inspector[0]);
+        assert!(inspector[2] <= cw && inspector[3] <= ch);
+    }
+}

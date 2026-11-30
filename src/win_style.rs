@@ -5,7 +5,9 @@ use crate::{
     core::{self, Box2},
     label_cache::LabelCache,
     presets::{LabelContent, Preset},
-    style_editor::{self as model, ChoiceStyle, Field, HistoryStack, Kind, PresetEntry},
+    style_editor::{
+        self as model, ChoiceStyle, CompareMode, Field, HistoryStack, Kind, PresetEntry,
+    },
     win_theme::{
         self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, EM_CANUNDO,
         EM_GETMODIFY, EM_SETMODIFY, ERROR_BG, ERROR_BORDER, ERROR_TEXT, EXTENDED_FILL, PANEL,
@@ -31,18 +33,22 @@ use windows_sys::Win32::{
             TBM_SETRANGEMIN, TBS_NOTICKS,
         },
         Input::KeyboardAndMouse::{
-            EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE,
-            VK_LEFT, VK_OEM_5, VK_RETURN, VK_RIGHT, VK_SHIFT,
+            EnableWindow, GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture,
+            SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_OEM_4,
+            VK_OEM_5, VK_OEM_6, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::*,
     },
 };
 
-const VW: f32 = 1080.0;
-const VH: f32 = 626.0;
+const VW: f32 = model::VIRTUAL_W;
+const VH: f32 = model::VIRTUAL_H;
 
 const WM_APP_TRACK_RESET: u32 = WM_APP + 201;
 const WM_APP_EDIT_ENTER: u32 = WM_APP + 202;
+const WM_APP_EDIT_STEP: u32 = WM_APP + 203;
+const WM_APP_SPLIT_NUDGE: u32 = WM_APP + 204;
+const WM_APP_TAB_STEP: u32 = WM_APP + 205;
 
 const ID_APPLY: i32 = 1;
 const ID_CANCEL: i32 = 2;
@@ -69,7 +75,7 @@ const PREVIEW_TIMER_ID: usize = 22;
 const TB_ENDTRACK: u32 = 8;
 const TB_THUMBTRACK: u32 = 5;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusKind {
     Info,
     Success,
@@ -100,7 +106,10 @@ struct State {
     active_preset: Option<usize>,
     page: usize,
     backdrop: usize,
-    compare_original: bool,
+    compare_mode: CompareMode,
+    split_ratio: f32,
+    split_dragging: bool,
+    last_split_click: Option<(std::time::Instant, i32)>,
     static_rects: Vec<(HWND, [i32; 4])>,
     dynamic_rects: Vec<(HWND, [i32; 4])>,
     bindings: Vec<Binding>,
@@ -108,6 +117,9 @@ struct State {
     cache: LabelCache,
     preview_bg: Vec<[f32; 4]>,
     preview_bg_mode: usize,
+    orig_bg_mode: usize,
+    orig_pixels: Vec<u8>,
+    draft_pixels: Vec<u8>,
     pixels: Vec<u8>,
     status: String,
     status_kind: StatusKind,
@@ -199,6 +211,42 @@ unsafe fn rect(w: HWND, x: i32, y: i32, ww: i32, hh: i32) -> RECT {
     unsafe {
         let (a, b) = scale(w);
         scale_rect(a, b, x, y, ww, hh)
+    }
+}
+
+unsafe fn viewport_rect(w: HWND) -> RECT {
+    unsafe { rect(w, 36, 120, 496, 310) }
+}
+
+fn compare_button_title(mode: CompareMode, split_ratio: f32) -> String {
+    match mode {
+        CompareMode::Draft => "Compare".into(),
+        CompareMode::Split => format!(
+            "Split {}%",
+            (split_ratio.clamp(0.05, 0.95) * 100.0).round() as i32
+        ),
+        CompareMode::Original => "Original".into(),
+    }
+}
+
+unsafe fn sync_compare_ui(w: HWND, s: &State) {
+    unsafe {
+        let ctrl = GetDlgItem(w, ID_COMPARE);
+        if !ctrl.is_null() {
+            let label = compare_button_title(s.compare_mode, s.split_ratio);
+            SetDlgItemTextW(w, ID_COMPARE, wide(&label).as_ptr());
+            InvalidateRect(ctrl, std::ptr::null(), 0);
+        }
+    }
+}
+
+unsafe fn exit_original_compare(w: HWND, s: &mut State) {
+    if s.compare_mode == CompareMode::Original {
+        s.compare_mode = CompareMode::Draft;
+        s.split_dragging = false;
+        unsafe {
+            sync_compare_ui(w, s);
+        }
     }
 }
 
@@ -702,7 +750,7 @@ unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
             ),
             (
                 ID_COMPARE,
-                "Toggle preview between original settings and current draft (\\)",
+                "Cycle preview compare mode: Draft / Split Wipe / Original (\\; [ ] nudges split)",
             ),
         ] {
             let h = GetDlgItem(w, id);
@@ -773,11 +821,8 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
         let raw = value_text(w, edit_id);
         let parsed = match field.kind {
             Kind::Number(..) => {
-                let v = raw
-                    .trim()
-                    .replace(',', ".")
-                    .parse::<f64>()
-                    .map_err(|_| format!("{}: enter a valid number", field.label))?;
+                let v = model::parse_numeric_input(&raw, field.unit())
+                    .ok_or_else(|| format!("{}: enter a valid number", field.label))?;
                 Value::Number(v)
             }
             Kind::Color => {
@@ -789,11 +834,13 @@ unsafe fn commit_inline_edit(w: HWND, s: &mut State, edit_id: i32) -> Result<boo
         };
         let prev = s.draft.clone();
         if let Err(e) = model::set(&mut s.draft, field.id, parsed) {
-            sync_binding_controls(w, s, b_idx);
+            // Preserve invalid text + EM_GETMODIFY so Apply/tab switches still block instead of silently reverting.
             return Err(format!("{}: {e}", field.label));
         }
         s.history.record(prev, &s.draft);
-        s.compare_original = false;
+        if s.compare_mode == CompareMode::Original {
+            s.compare_mode = CompareMode::Draft;
+        }
         sync_binding_controls(w, s, b_idx);
         sync_preset_match(w, s, false);
         sync_enabled(w, s);
@@ -815,11 +862,8 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
             }
             match b.field.kind {
                 Kind::Number(..) => {
-                    let value = value_text(w, b.edit)
-                        .trim()
-                        .replace(',', ".")
-                        .parse::<f64>()
-                        .map_err(|_| format!("{}: enter a valid number", b.field.label))?;
+                    let value = model::parse_numeric_input(&value_text(w, b.edit), b.field.unit())
+                        .ok_or_else(|| format!("{}: enter a valid number", b.field.label))?;
                     model::set(&mut candidate, b.field.id, Value::Number(value))
                         .map_err(|e| format!("{}: {e}", b.field.label))?;
                     modified_edits.push(b.edit);
@@ -847,16 +891,11 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
     }
 }
 
-fn preview(s: &mut State) -> Result<(), String> {
-    if s.preview_bg_mode != s.backdrop {
-        s.preview_bg = make_preview_bg(s.backdrop);
-        s.preview_bg_mode = s.backdrop;
-    }
-    let src = if s.compare_original {
-        &s.initial
-    } else {
-        &s.draft
-    };
+fn render_snapshot_bgra(
+    src: &Preset,
+    preview_bg: &[[f32; 4]],
+    cache: &mut LabelCache,
+) -> Result<Vec<u8>, String> {
     let mut settings = src.settings.clone();
     settings.show_mask = false;
     settings.alpha_layer = false;
@@ -894,7 +933,7 @@ fn preview(s: &mut State) -> Result<(), String> {
         let t = &settings.typography;
         let key = t.font as u32 | ((t.bold as u32) << 2) | ((t.align as u32) << 3);
         for text in a.texts.iter().take(t.max_labels) {
-            let raster = s.cache.get_or_try_insert_face(
+            let raster = cache.get_or_try_insert_face(
                 text,
                 settings.text_scale,
                 key,
@@ -913,14 +952,54 @@ fn preview(s: &mut State) -> Result<(), String> {
             settings.dynamic_labels.push(raster);
         }
     }
-    let out = core::render_prepared(&s.preview_bg, 640, 400, &settings, &a, || true)
+    let out = core::render_prepared(preview_bg, 640, 400, &settings, &a, || true)
         .map_err(|e| format!("Preview: {e:?}"))?;
-    s.pixels.clear();
-    s.pixels.reserve(640 * 400 * 4);
+    let mut pixels = Vec::with_capacity(640 * 400 * 4);
     for p in out.pixels {
-        s.pixels
-            .extend([p[2], p[1], p[0], 1.].map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
+        pixels.extend([p[2], p[1], p[0], 1.].map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
     }
+    Ok(pixels)
+}
+
+fn compose_display_pixels(s: &mut State) {
+    match s.compare_mode {
+        CompareMode::Draft => {
+            s.pixels.clone_from(&s.draft_pixels);
+        }
+        CompareMode::Original => {
+            if s.orig_pixels.is_empty() {
+                s.pixels.clone_from(&s.draft_pixels);
+            } else {
+                s.pixels.clone_from(&s.orig_pixels);
+            }
+        }
+        CompareMode::Split => {
+            s.pixels = model::composite_split_preview(
+                &s.orig_pixels,
+                &s.draft_pixels,
+                640,
+                400,
+                s.split_ratio,
+            );
+        }
+    }
+}
+
+fn preview(s: &mut State) -> Result<(), String> {
+    if s.preview_bg_mode != s.backdrop {
+        s.preview_bg = make_preview_bg(s.backdrop);
+        s.preview_bg_mode = s.backdrop;
+    }
+    if s.compare_mode != CompareMode::Draft
+        && (s.orig_pixels.is_empty() || s.orig_bg_mode != s.backdrop)
+    {
+        s.orig_pixels = render_snapshot_bgra(&s.initial, &s.preview_bg, &mut s.cache)?;
+        s.orig_bg_mode = s.backdrop;
+    }
+    if s.compare_mode != CompareMode::Original || s.draft_pixels.is_empty() {
+        s.draft_pixels = render_snapshot_bgra(&s.draft, &s.preview_bg, &mut s.cache)?;
+    }
+    compose_display_pixels(s);
     Ok(())
 }
 
@@ -1078,20 +1157,16 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         win_theme::rounded_rect(dc, sr(560, 84, 496, 456), 12, PANEL, Some(PANEL_BORDER));
 
         // Preview header inside Preview card
-        let preview_tag = if s.compare_original {
-            "ORIGINAL SNAPSHOT"
-        } else {
-            "SAMPLE PREVIEW"
+        let (preview_tag, tag_col) = match s.compare_mode {
+            CompareMode::Draft => ("SAMPLE PREVIEW", TEXT_MUTED),
+            CompareMode::Split => ("SPLIT COMPARE", EXTENDED_FILL),
+            CompareMode::Original => ("ORIGINAL SNAPSHOT", EXTENDED_FILL),
         };
         win_theme::draw_text(
             dc,
             sr(36, 92, 160, 20),
             preview_tag,
-            if s.compare_original {
-                EXTENDED_FILL
-            } else {
-                TEXT_MUTED
-            },
+            tag_col,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
@@ -1129,8 +1204,28 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
                 SRCCOPY,
             );
         }
+        if s.compare_mode == CompareMode::Split {
+            let orig_tag = sr(42, 126, 44, 16);
+            win_theme::rounded_rect(dc, orig_tag, 4, BG, Some(PANEL_BORDER));
+            win_theme::draw_text(
+                dc,
+                orig_tag,
+                "ORIG",
+                TEXT_SECONDARY,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            let draft_tag = sr(482, 126, 44, 16);
+            win_theme::rounded_rect(dc, draft_tag, 4, BG, Some(PANEL_BORDER));
+            win_theme::draw_text(
+                dc,
+                draft_tag,
+                "DRAFT",
+                TEXT_PRIMARY,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
 
-        let active_src = if s.compare_original {
+        let active_src = if s.compare_mode == CompareMode::Original {
             &s.initial
         } else {
             &s.draft
@@ -1250,7 +1345,7 @@ unsafe fn apply_new_draft(
         let prev = s.draft.clone();
         s.history.record(prev, &next);
         s.draft = next;
-        s.compare_original = false;
+        exit_original_compare(w, s);
         s.status = msg;
         s.status_kind = kind;
         sync_preset_match(w, s, preserve_look);
@@ -1637,7 +1732,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             match model::set(&mut s.draft, field.id, Value::Color(chosen)) {
                                 Ok(()) => {
                                     s.history.record(prev, &s.draft);
-                                    s.compare_original = false;
+                                    exit_original_compare(w, s);
                                     sync_binding_controls(w, s, b_idx);
                                     sync_preset_match(w, s, false);
                                     sync_enabled(w, s);
@@ -1705,6 +1800,88 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 reposition_layout(w, s);
                 InvalidateRect(w, std::ptr::null(), 0);
                 1
+            }
+            WM_SETCURSOR => {
+                if (lp & 0xffff) as u32 == HTCLIENT && s.compare_mode == CompareMode::Split {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(w, &mut pt) != 0 {
+                        let vp = viewport_rect(w);
+                        if PtInRect(&vp, pt) != 0 {
+                            SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
+                            return 1;
+                        }
+                    }
+                }
+                0
+            }
+            WM_LBUTTONDOWN => {
+                if s.compare_mode == CompareMode::Split {
+                    let x = (lp & 0xffff) as i16 as i32;
+                    let y = ((lp >> 16) & 0xffff) as i16 as i32;
+                    let vp = viewport_rect(w);
+                    if PtInRect(&vp, POINT { x, y }) != 0 {
+                        let now = std::time::Instant::now();
+                        let dbl = s.last_split_click.is_some_and(|(prev_t, prev_x)| {
+                            now.saturating_duration_since(prev_t).as_millis() <= 500
+                                && (x - prev_x).abs() <= 6
+                        });
+                        if dbl {
+                            s.last_split_click = None;
+                            s.split_dragging = false;
+                            s.split_ratio = 0.5;
+                            compose_display_pixels(s);
+                            sync_compare_ui(w, s);
+                            s.status = "Split wipe reset to 50%.".into();
+                            s.status_kind = StatusKind::Info;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                            return 1;
+                        }
+                        s.last_split_click = Some((now, x));
+                        s.split_dragging = true;
+                        SetCapture(w);
+                        let span = (vp.right - vp.left).max(1) as f32;
+                        s.split_ratio = ((x - vp.left) as f32 / span).clamp(0.05, 0.95);
+                        compose_display_pixels(s);
+                        sync_compare_ui(w, s);
+                        s.status = format!(
+                            "Split wipe at {}% (double-click resets to 50%).",
+                            (s.split_ratio * 100.0).round() as i32
+                        );
+                        s.status_kind = StatusKind::Info;
+                        InvalidateRect(w, std::ptr::null(), 0);
+                        return 1;
+                    }
+                }
+                0
+            }
+            WM_MOUSEMOVE => {
+                if s.split_dragging && s.compare_mode == CompareMode::Split {
+                    let x = (lp & 0xffff) as i16 as i32;
+                    let vp = viewport_rect(w);
+                    let span = (vp.right - vp.left).max(1) as f32;
+                    s.split_ratio = ((x - vp.left) as f32 / span).clamp(0.05, 0.95);
+                    compose_display_pixels(s);
+                    sync_compare_ui(w, s);
+                    InvalidateRect(w, &vp, 0);
+                    return 1;
+                }
+                0
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if s.split_dragging {
+                    s.split_dragging = false;
+                    if GetCapture() == w {
+                        ReleaseCapture();
+                    }
+                    s.status = format!(
+                        "Split wipe at {}% ([ ] nudge · double-click resets to 50%).",
+                        (s.split_ratio * 100.0).round() as i32
+                    );
+                    s.status_kind = StatusKind::Info;
+                    InvalidateRect(w, std::ptr::null(), 0);
+                    return 1;
+                }
+                0
             }
             WM_ERASEBKGND => 1,
             WM_CTLCOLORDLG => s.brush as isize,
@@ -1817,7 +1994,9 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 if id == ID_COMPARE {
-                    win_theme::draw_segmented_button(d, &title, s.compare_original, PANEL);
+                    let active = s.compare_mode != CompareMode::Draft;
+                    let label = compare_button_title(s.compare_mode, s.split_ratio);
+                    win_theme::draw_segmented_button(d, &label, active, PANEL);
                     return 1;
                 }
                 let surface = if id == ID_RESET_PAGE { PANEL } else { BG };
@@ -1891,7 +2070,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     match model::reset_field(&mut s.draft, field.id) {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
-                            s.compare_original = false;
+                            exit_original_compare(w, s);
                             sync_binding_controls(w, s, b_idx);
                             sync_preset_match(w, s, false);
                             sync_enabled(w, s);
@@ -1916,6 +2095,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let edit_id = wp as i32;
                 match commit_inline_edit(w, s, edit_id) {
                     Ok(true) => {
+                        sync_compare_ui(w, s);
                         s.status =
                             "Preview updated. Click Apply or press Ctrl+Enter to commit.".into();
                         s.status_kind = StatusKind::Info;
@@ -1928,6 +2108,106 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     }
                 }
                 InvalidateRect(w, std::ptr::null(), 0);
+                1
+            }
+            WM_APP_EDIT_STEP => {
+                let edit_id = wp as i32;
+                let up = (lp & 1) != 0;
+                let fine = (lp & 2) != 0;
+                let coarse = (lp & 4) != 0;
+                let delta = if up { 1 } else { -1 };
+                if let Some(b_idx) = s.bindings.iter().position(|b| b.edit == edit_id)
+                    && let Kind::Number(lo, hi, step) = s.bindings[b_idx].field.kind
+                {
+                    let field = s.bindings[b_idx].field;
+                    let raw = value_text(w, edit_id);
+                    let current =
+                        model::parse_numeric_input(&raw, field.unit()).unwrap_or_else(|| {
+                            match model::get(&s.draft, field.id) {
+                                Value::Number(v) => v,
+                                _ => lo,
+                            }
+                        });
+                    let step_scale = if fine {
+                        model::StepScale::Fine
+                    } else if coarse {
+                        model::StepScale::Coarse
+                    } else {
+                        model::StepScale::Normal
+                    };
+                    let next = model::step_numeric_value(
+                        field.id,
+                        current,
+                        (lo, hi),
+                        step,
+                        delta,
+                        step_scale,
+                    );
+                    let prev = s.draft.clone();
+                    match model::set(&mut s.draft, field.id, Value::Number(next)) {
+                        Ok(()) => {
+                            s.history.record(prev, &s.draft);
+                            exit_original_compare(w, s);
+                            sync_binding_controls(w, s, b_idx);
+                            sync_preset_match(w, s, false);
+                            sync_enabled(w, s);
+                            s.status = format!(
+                                "{} = {}{}  (Up/Down step · Alt fine · Shift 10×)",
+                                field.label,
+                                model::format_number(next),
+                                field.unit(),
+                            );
+                            s.status_kind = StatusKind::Info;
+                            schedule(w);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                        }
+                    }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                }
+                1
+            }
+            WM_APP_SPLIT_NUDGE => {
+                let step = if (lp & 2) != 0 { 0.15f32 } else { 0.05f32 };
+                let delta = if (lp & 1) != 0 { step } else { -step };
+                s.split_ratio = (s.split_ratio + delta).clamp(0.05, 0.95);
+                if s.compare_mode != CompareMode::Split {
+                    s.compare_mode = CompareMode::Split;
+                    if let Err(e) = preview(s) {
+                        s.status = e;
+                        s.status_kind = StatusKind::Error;
+                        InvalidateRect(w, std::ptr::null(), 0);
+                        return 1;
+                    }
+                } else {
+                    compose_display_pixels(s);
+                }
+                sync_compare_ui(w, s);
+                s.status = format!(
+                    "Split wipe at {}% (drag preview, [ ] nudge, double-click resets to 50%).",
+                    (s.split_ratio * 100.0).round() as i32
+                );
+                s.status_kind = StatusKind::Info;
+                InvalidateRect(w, std::ptr::null(), 0);
+                1
+            }
+            WM_APP_TAB_STEP => {
+                let delta = if wp == 0 { -1isize } else { 1isize };
+                let next_page =
+                    (s.page as isize + delta).rem_euclid(model::PAGES.len() as isize) as usize;
+                if next_page != s.page {
+                    if let Err(e) = commit_all_edits(w, s) {
+                        s.status = e;
+                        s.status_kind = StatusKind::Error;
+                        InvalidateRect(w, std::ptr::null(), 0);
+                        return 1;
+                    }
+                    s.page = next_page;
+                    build(w, s);
+                    InvalidateRect(w, std::ptr::null(), 0);
+                }
                 1
             }
             WM_HSCROLL => {
@@ -1972,7 +2252,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             if let Some(prev) = prev {
                                 s.history.record(prev, &s.draft);
                             }
-                            s.compare_original = false;
+                            exit_original_compare(w, s);
                             s.sync = true;
                             text(w, edit, &model::format_number(value));
                             s.sync = false;
@@ -2015,7 +2295,8 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     match commit_all_edits(w, s)
                         .and_then(|_| s.draft.validate())
                         .and_then(|_| {
-                            s.compare_original = false;
+                            s.compare_mode = CompareMode::Draft;
+                            s.split_dragging = false;
                             preview(s)
                         }) {
                         Ok(()) => {
@@ -2074,15 +2355,22 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     return 1;
                 }
                 if id == ID_COMPARE && notify == BN_CLICKED {
-                    s.compare_original = !s.compare_original;
+                    s.compare_mode = s.compare_mode.cycle();
+                    s.split_dragging = false;
                     if let Err(e) = preview(s) {
                         s.status = e;
                         s.status_kind = StatusKind::Error;
                     } else {
-                        s.status = if s.compare_original {
-                            "Showing original effect snapshot before Studio edits.".into()
-                        } else {
-                            "Returned to active Style Studio draft.".into()
+                        sync_compare_ui(w, s);
+                        s.status = match s.compare_mode {
+                            CompareMode::Draft => "Returned to active Style Studio draft.".into(),
+                            CompareMode::Split => format!(
+                                "Split A/B Wipe at {}% — drag preview, [ ] nudge, double-click resets.",
+                                (s.split_ratio * 100.0).round() as i32
+                            ),
+                            CompareMode::Original => {
+                                "Showing original effect snapshot before Studio edits.".into()
+                            }
                         };
                         s.status_kind = StatusKind::Info;
                     }
@@ -2093,7 +2381,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let prev = s.draft.clone();
                     model::reset_text_font(&mut s.draft);
                     s.history.record(prev, &s.draft);
-                    s.compare_original = false;
+                    exit_original_compare(w, s);
                     sync_preset_match(w, s, false);
                     build(w, s);
                     s.status = "Switched back to built-in 5x7 pixel font.".into();
@@ -2105,7 +2393,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let cur = s.draft.clone();
                     if let Some(prev) = s.history.undo(&cur) {
                         s.draft = prev;
-                        s.compare_original = false;
+                        exit_original_compare(w, s);
                         sync_preset_match(w, s, false);
                         build(w, s);
                         s.status = "Undid last edit.".into();
@@ -2118,7 +2406,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     let cur = s.draft.clone();
                     if let Some(next) = s.history.redo(&cur) {
                         s.draft = next;
-                        s.compare_original = false;
+                        exit_original_compare(w, s);
                         sync_preset_match(w, s, false);
                         build(w, s);
                         s.status = "Redid edit.".into();
@@ -2132,7 +2420,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     match model::reset_page(&mut s.draft, s.page) {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
-                            s.compare_original = false;
+                            exit_original_compare(w, s);
                             sync_preset_match(w, s, false);
                             build(w, s);
                             s.status = format!(
@@ -2155,7 +2443,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     match model::reset_look(&mut s.draft) {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
-                            s.compare_original = false;
+                            exit_original_compare(w, s);
                             sync_preset_match(w, s, false);
                             build(w, s);
                             s.status =
@@ -2181,7 +2469,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     match model::reset_field(&mut s.draft, field.id) {
                         Ok(()) => {
                             s.history.record(prev, &s.draft);
-                            s.compare_original = false;
+                            exit_original_compare(w, s);
                             sync_binding_controls(w, s, b_idx);
                             sync_preset_match(w, s, false);
                             sync_enabled(w, s);
@@ -2217,7 +2505,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                 {
                                     Ok(()) => {
                                         s.history.record(prev, &s.draft);
-                                        s.compare_original = false;
+                                        exit_original_compare(w, s);
                                         sync_binding_controls(w, s, b_idx);
                                         sync_preset_match(w, s, false);
                                         sync_enabled(w, s);
@@ -2239,6 +2527,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 if notify == EN_KILLFOCUS && s.bindings.iter().any(|b| b.edit == id) {
                     match commit_inline_edit(w, s, id) {
                         Ok(true) => {
+                            sync_compare_ui(w, s);
                             s.status_kind = StatusKind::Info;
                             schedule(w);
                         }
@@ -2274,7 +2563,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         match model::set(&mut s.draft, field.id, value) {
                             Ok(()) => {
                                 s.history.record(prev, &s.draft);
-                                s.compare_original = false;
+                                exit_original_compare(w, s);
                                 sync_binding_controls(w, s, b_idx);
                                 sync_preset_match(w, s, false);
                                 sync_enabled(w, s);
@@ -2298,23 +2587,45 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
 
 unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
     unsafe {
-        if msg.message != WM_KEYDOWN {
+        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
             return false;
         }
         let wp = msg.wParam;
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let alt = GetKeyState(VK_MENU as i32) < 0;
         let shift = GetKeyState(VK_SHIFT as i32) < 0;
         let focus = GetFocus();
         let in_edit = win_theme::is_edit_control(focus);
 
-        if wp == VK_ESCAPE as usize {
+        if wp == VK_ESCAPE as usize && !alt {
             if !focus.is_null() && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0) != 0 {
                 return false;
             }
             PostMessageW(dlg, WM_COMMAND, ID_CANCEL as usize, 0);
             return true;
         }
-        if wp == VK_RETURN as usize {
+        if !ctrl && alt && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) {
+            let cmd = if wp == VK_LEFT as usize {
+                ID_PRESET_PREV
+            } else {
+                ID_PRESET_NEXT
+            };
+            PostMessageW(dlg, WM_COMMAND, cmd as usize, 0);
+            return true;
+        }
+        if ctrl && !alt && wp == VK_TAB as usize {
+            PostMessageW(dlg, WM_APP_TAB_STEP, if shift { 0 } else { 1 }, 0);
+            return true;
+        }
+        if in_edit && !ctrl && (wp == VK_UP as usize || wp == VK_DOWN as usize) {
+            let cid = GetDlgCtrlID(focus);
+            let flags = (if wp == VK_UP as usize { 1isize } else { 0 })
+                | (if alt { 2 } else { 0 })
+                | (if shift { 4 } else { 0 });
+            PostMessageW(dlg, WM_APP_EDIT_STEP, cid as usize, flags);
+            return true;
+        }
+        if wp == VK_RETURN as usize && !alt {
             if ctrl {
                 PostMessageW(dlg, WM_COMMAND, ID_APPLY as usize, 0);
                 return true;
@@ -2337,11 +2648,11 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             }
             return false;
         }
-        if ctrl && wp == b'S' as usize {
+        if ctrl && !alt && wp == b'S' as usize {
             PostMessageW(dlg, WM_COMMAND, ID_APPLY as usize, 0);
             return true;
         }
-        if ctrl && wp == b'Z' as usize {
+        if ctrl && !alt && wp == b'Z' as usize {
             if in_edit && SendMessageW(focus, EM_CANUNDO, 0, 0) != 0 {
                 return false;
             }
@@ -2349,20 +2660,27 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             PostMessageW(dlg, WM_COMMAND, target as usize, 0);
             return true;
         }
-        if ctrl && wp == b'Y' as usize {
+        if ctrl && !alt && wp == b'Y' as usize {
             PostMessageW(dlg, WM_COMMAND, ID_REDO as usize, 0);
             return true;
         }
-        if ctrl && (b'1' as usize..=b'6' as usize).contains(&wp) {
+        if ctrl && !alt && (b'1' as usize..=b'6' as usize).contains(&wp) {
             let tab = (wp - b'1' as usize) as i32;
             PostMessageW(dlg, WM_COMMAND, (ID_TAB_BASE + tab) as usize, 0);
             return true;
         }
-        if !ctrl && !in_edit && wp == VK_OEM_5 as usize {
+        if !ctrl && !alt && !in_edit && wp == VK_OEM_5 as usize {
             PostMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
             return true;
         }
-        if !ctrl && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) && !focus.is_null() {
+        if !ctrl && !alt && !in_edit && (wp == VK_OEM_4 as usize || wp == VK_OEM_6 as usize) {
+            let flags =
+                (if wp == VK_OEM_6 as usize { 1isize } else { 0 }) | (if shift { 2 } else { 0 });
+            PostMessageW(dlg, WM_APP_SPLIT_NUDGE, 0, flags);
+            return true;
+        }
+        if !ctrl && !alt && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) && !focus.is_null()
+        {
             let delta = if wp == VK_LEFT as usize { -1 } else { 1 };
             let cid = GetDlgCtrlID(focus);
             if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&cid) {
@@ -2433,7 +2751,10 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         active_preset: None,
         page: 0,
         backdrop: 0,
-        compare_original: false,
+        compare_mode: CompareMode::Draft,
+        split_ratio: 0.5,
+        split_dragging: false,
+        last_split_click: None,
         static_rects: Vec::new(),
         dynamic_rects: Vec::new(),
         bindings: Vec::new(),
@@ -2441,9 +2762,12 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         cache: LabelCache::default(),
         preview_bg: make_preview_bg(0),
         preview_bg_mode: 0,
+        orig_bg_mode: usize::MAX,
+        orig_pixels: Vec::new(),
+        draft_pixels: Vec::new(),
         pixels: Vec::new(),
         status:
-            "Dbl / Ctrl+click slider resets · Ctrl+Z/Y Undo/Redo · Ctrl+1..6 Tabs · \\ Compare."
+            "Dbl/Ctrl+click slider · Up/Down numeric · Alt+←/→ Presets · Ctrl+Tab/1..6 · \\ Compare."
                 .into(),
         status_kind: StatusKind::Info,
         sync: false,
@@ -2466,4 +2790,180 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         .map_err(|err| format!("Could not open Style Studio ({err})"))?;
     }
     Ok(state.into_inner().result.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hidden_dialog_template() -> Vec<u32> {
+        let mut b = Vec::<u8>::new();
+        // WS_POPUP | DS_SETFONT without WS_VISIBLE so headless HWND tests stay invisible.
+        b.extend(0x8000_0040u32.to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        for n in [0u16, 0, 540, 312, 0, 0] {
+            b.extend(n.to_le_bytes());
+        }
+        for v in "GlitchTrace Test".encode_utf16().chain(Some(0)) {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(9u16.to_le_bytes());
+        for v in "Segoe UI".encode_utf16().chain(Some(0)) {
+            b.extend(v.to_le_bytes());
+        }
+        let mut out = vec![0u32; b.len().div_ceil(4)];
+        unsafe {
+            std::ptr::copy_nonoverlapping(b.as_ptr(), out.as_mut_ptr().cast(), b.len());
+        }
+        out
+    }
+
+    #[test]
+    fn win_style_hwnd_preserves_invalid_edit_and_cycles_split_wipe() {
+        let initial = Preset::default();
+        let state = RefCell::new(State {
+            initial: initial.clone(),
+            draft: initial,
+            result: None,
+            history: HistoryStack::new(16),
+            drag_undo: None,
+            catalog: Vec::new(),
+            active_preset: None,
+            page: 0,
+            backdrop: 0,
+            compare_mode: CompareMode::Draft,
+            split_ratio: 0.5,
+            split_dragging: false,
+            last_split_click: None,
+            static_rects: Vec::new(),
+            dynamic_rects: Vec::new(),
+            bindings: Vec::new(),
+            tooltip: std::ptr::null_mut(),
+            cache: LabelCache::default(),
+            preview_bg: make_preview_bg(0),
+            preview_bg_mode: 0,
+            orig_bg_mode: usize::MAX,
+            orig_pixels: Vec::new(),
+            draft_pixels: Vec::new(),
+            pixels: Vec::new(),
+            status: String::new(),
+            status_kind: StatusKind::Info,
+            sync: false,
+            brush: unsafe { CreateSolidBrush(color(BG)) },
+            panel: unsafe { CreateSolidBrush(color(PANEL)) },
+            edit: unsafe { CreateSolidBrush(color(EDIT)) },
+            title_font: std::ptr::null_mut(),
+            caption_font: std::ptr::null_mut(),
+        });
+
+        let tmpl = hidden_dialog_template();
+        unsafe {
+            let dlg = CreateDialogIndirectParamW(
+                GetModuleHandleW(std::ptr::null()),
+                tmpl.as_ptr().cast(),
+                std::ptr::null_mut(),
+                Some(proc),
+                &state as *const _ as isize,
+            );
+            assert!(!dlg.is_null());
+
+            let edit_id = {
+                let s = state.borrow();
+                s.bindings
+                    .iter()
+                    .find(|b| matches!(b.field.kind, Kind::Number(..)))
+                    .expect("expected numeric binding on Boxes page")
+                    .edit
+            };
+            let edit_hwnd = GetDlgItem(dlg, edit_id);
+            assert!(!edit_hwnd.is_null());
+
+            // Simulate user typing an out-of-range value then losing focus before clicking Apply.
+            SetDlgItemTextW(dlg, edit_id, wide("99999").as_ptr());
+            SendMessageW(edit_hwnd, EM_SETMODIFY, 1, 0);
+            SendMessageW(
+                dlg,
+                WM_COMMAND,
+                (edit_id as usize) | ((EN_KILLFOCUS as usize) << 16),
+                edit_hwnd as isize,
+            );
+            assert_eq!(value_text(dlg, edit_id), "99999");
+            assert_ne!(SendMessageW(edit_hwnd, EM_GETMODIFY, 0, 0), 0);
+            assert_eq!(state.borrow().status_kind, StatusKind::Error);
+
+            // Apply while invalid must still block rather than silently committing old draft.
+            SendMessageW(dlg, WM_COMMAND, ID_APPLY as usize, 0);
+            assert!(state.borrow().result.is_none());
+            assert_eq!(state.borrow().status_kind, StatusKind::Error);
+
+            // Valid unit-suffixed edit commits cleanly and Up/Down step increments it.
+            let unit = state
+                .borrow()
+                .bindings
+                .iter()
+                .find(|b| b.edit == edit_id)
+                .unwrap()
+                .field
+                .unit();
+            let before_val = match model::get(
+                &state.borrow().draft,
+                state
+                    .borrow()
+                    .bindings
+                    .iter()
+                    .find(|b| b.edit == edit_id)
+                    .unwrap()
+                    .field
+                    .id,
+            ) {
+                Value::Number(v) => v,
+                _ => panic!("expected numeric value"),
+            };
+            let typed = if unit.is_empty() {
+                "2".to_owned()
+            } else {
+                format!("2{unit}")
+            };
+            SetDlgItemTextW(dlg, edit_id, wide(&typed).as_ptr());
+            SendMessageW(edit_hwnd, EM_SETMODIFY, 1, 0);
+            SendMessageW(dlg, WM_APP_EDIT_ENTER, edit_id as usize, 0);
+            assert_eq!(state.borrow().status_kind, StatusKind::Info);
+            SendMessageW(dlg, WM_APP_EDIT_STEP, edit_id as usize, 1);
+            let after_val = match model::get(
+                &state.borrow().draft,
+                state
+                    .borrow()
+                    .bindings
+                    .iter()
+                    .find(|b| b.edit == edit_id)
+                    .unwrap()
+                    .field
+                    .id,
+            ) {
+                Value::Number(v) => v,
+                _ => panic!("expected numeric value"),
+            };
+            assert_ne!(before_val, after_val);
+
+            // Cycle Compare button: Draft -> Split -> nudge wipe -> Original -> Draft.
+            SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            assert_eq!(state.borrow().compare_mode, CompareMode::Split);
+            assert_eq!(state.borrow().pixels.len(), 640 * 400 * 4);
+            SendMessageW(dlg, WM_APP_SPLIT_NUDGE, 0, 1);
+            assert!((state.borrow().split_ratio - 0.55).abs() < 1e-5);
+            SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            assert_eq!(state.borrow().compare_mode, CompareMode::Original);
+            SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            assert_eq!(state.borrow().compare_mode, CompareMode::Draft);
+
+            // Ctrl+Tab step cycles cleanly between pages.
+            SendMessageW(dlg, WM_APP_TAB_STEP, 1, 0);
+            assert_eq!(state.borrow().page, 1);
+            SendMessageW(dlg, WM_APP_TAB_STEP, 0, 0);
+            assert_eq!(state.borrow().page, 0);
+
+            DestroyWindow(dlg);
+        }
+    }
 }

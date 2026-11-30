@@ -254,3 +254,21 @@ fn concurrent_preset_stores_in_one_process_never_collide() {
         handle.join().unwrap();
     }
 }
+
+#[test]
+fn utf8_bom_prefixed_presets_json_loads_cleanly() {
+    let dir = temp();
+    let path = dir.join("Presets.json");
+    let mut editor = Editor::new(Store::open(path.clone(), None).unwrap());
+    editor
+        .change(|l| l.add("BomLook", Preset::default()))
+        .unwrap();
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(&fs::read(&path).unwrap());
+    fs::write(&path, bytes).unwrap();
+
+    let reloaded = Store::open(path, None).unwrap();
+    assert_eq!(reloaded.library.presets.len(), 1);
+    assert_eq!(reloaded.library.presets[0].name, "BomLook");
+    fs::remove_dir_all(dir).unwrap();
+}

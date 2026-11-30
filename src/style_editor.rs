@@ -139,6 +139,58 @@ pub fn format_number(v: f64) -> String {
     }
 }
 
+/// Parses exact numeric edits with optional unit suffix (`px`, `%`, `x`, `s`, `deg`) and comma decimal support.
+pub fn parse_numeric_input(raw: &str, expected_unit: &str) -> Option<f64> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if !expected_unit.is_empty() && s.len() > expected_unit.len() {
+        let tail_idx = s.len() - expected_unit.len();
+        if s.is_char_boundary(tail_idx) && s[tail_idx..].eq_ignore_ascii_case(expected_unit) {
+            s = s[..tail_idx].trim_end();
+        }
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let normalized = s.replace(',', ".");
+    let v = normalized.parse::<f64>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    Some(if v == 0.0 { 0.0 } else { v })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepScale {
+    Fine,
+    Normal,
+    Coarse,
+}
+
+/// Steps a numeric control cleanly by `delta` (`±1`), scaling `10x` for coarse (`Shift`) or `0.1x` for fine (`Alt`) within domain bounds.
+pub fn step_numeric_value(
+    id: Params,
+    current: f64,
+    range: (f64, f64),
+    step: f64,
+    delta: i32,
+    scale: StepScale,
+) -> f64 {
+    let inc = match scale {
+        StepScale::Fine => (step * 0.1).max(0.001),
+        StepScale::Normal => step,
+        StepScale::Coarse => step * 10.0,
+    };
+    let (min_b, max_b) = field_bounds(id).unwrap_or(range);
+    let raw = (current + f64::from(delta) * inc).clamp(min_b, max_b);
+    let precision = if inc < 0.09 { 1000.0 } else { 100.0 };
+    let snapped = (raw * precision).round() / precision;
+    let clamped = snapped.clamp(min_b, max_b);
+    if clamped == 0.0 { 0.0 } else { clamped }
+}
+
 pub const PAGES: [&str; 6] = ["Text", "Plate", "Boxes", "Markers", "Lines", "Motion"];
 
 pub fn fields(page: usize) -> Vec<Field> {
@@ -614,7 +666,7 @@ pub fn format_hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-/// Parses `#RRGGBB`, `RRGGBB`, `0xRRGGBB`, `#RGB`, `RGB`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `R,G,B`, or float `0.0..=1.0` triplets into `[u8; 3]`.
+/// Parses `#RRGGBB`, `#RRGGBBAA`, `RRGGBB`, `0xRRGGBB`, `#RGB`, `RGB`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `R,G,B`, or float `0.0..=1.0` triplets into `[u8; 3]`.
 pub fn parse_hex_or_rgb(raw: &str) -> Option<[u8; 3]> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -625,7 +677,7 @@ pub fn parse_hex_or_rgb(raw: &str) -> Option<[u8; 3]> {
         .or_else(|| trimmed.strip_prefix("0x"))
         .or_else(|| trimmed.strip_prefix("0X"));
     let hex = hex_cand.unwrap_or(trimmed);
-    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
         let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
@@ -798,6 +850,82 @@ impl HistoryStack {
         self.undo.push(current.clone());
         Some(next)
     }
+}
+
+pub const VIRTUAL_W: f32 = 1080.0;
+pub const VIRTUAL_H: f32 = 626.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareMode {
+    Draft,
+    Split,
+    Original,
+}
+
+impl CompareMode {
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Draft => Self::Split,
+            Self::Split => Self::Original,
+            Self::Original => Self::Draft,
+        }
+    }
+}
+
+/// Scales a virtual `1080x626` Style Studio `[x, y, w, h]` box cleanly into client `[left, top, right, bottom]` pixels.
+pub fn scale_virtual_rect(client_w: i32, client_h: i32, r: [i32; 4]) -> [i32; 4] {
+    let sx = client_w.max(1) as f32 / VIRTUAL_W;
+    let sy = client_h.max(1) as f32 / VIRTUAL_H;
+    let left = (r[0] as f32 * sx) as i32;
+    let top = (r[1] as f32 * sy) as i32;
+    let right = ((r[0] + r[2]) as f32 * sx) as i32;
+    let bottom = ((r[1] + r[3]) as f32 * sy) as i32;
+    [left, top, right.max(left + 1), bottom.max(top + 1)]
+}
+
+/// Composites an interactive A/B split-wipe BGRA buffer (Original on left, Draft on right) with a crisp R=G=B divider.
+pub fn composite_split_preview(
+    orig_bgra: &[u8],
+    draft_bgra: &[u8],
+    w: usize,
+    h: usize,
+    split_ratio: f32,
+) -> Vec<u8> {
+    let expected = w.saturating_mul(h).saturating_mul(4);
+    if w == 0 || h == 0 || orig_bgra.len() != expected || draft_bgra.len() != expected {
+        return draft_bgra.to_vec();
+    }
+    let ratio = split_ratio.clamp(0.05, 0.95);
+    let split_x = ((w as f32) * ratio).round() as usize;
+    let split_x = split_x.clamp(1, w.saturating_sub(1));
+    let mut out = draft_bgra.to_vec();
+    let row_bytes = w * 4;
+    let left_bytes = split_x * 4;
+    for y in 0..h {
+        let row = y * row_bytes;
+        out[row..row + left_bytes].copy_from_slice(&orig_bgra[row..row + left_bytes]);
+        let shadow_x = split_x.saturating_sub(1);
+        let s_idx = row + shadow_x * 4;
+        out[s_idx..s_idx + 4].copy_from_slice(&[0x12, 0x12, 0x12, 255]);
+        let line_idx = row + split_x * 4;
+        out[line_idx..line_idx + 4].copy_from_slice(&[0xf0, 0xf0, 0xf0, 255]);
+    }
+    // Center monochrome wipe grip pill
+    let cy = h / 2;
+    let y0 = cy.saturating_sub(14);
+    let y1 = (cy + 15).min(h);
+    let x0 = split_x.saturating_sub(4);
+    let x1 = (split_x + 5).min(w);
+    for y in y0..y1 {
+        let border_y = y == y0 || y + 1 == y1;
+        for x in x0..x1 {
+            let border_x = x == x0 || x + 1 == x1;
+            let px = (y * w + x) * 4;
+            let val = if border_x || border_y { 0x12 } else { 0xf0 };
+            out[px..px + 4].copy_from_slice(&[val, val, val, 255]);
+        }
+    }
+    out
 }
 
 pub fn dialog_template() -> Vec<u32> {
@@ -1018,5 +1146,87 @@ mod tests {
         let style = u32::from_le_bytes(tpl[0].to_le_bytes());
         assert_ne!(style & 0x0004_0000, 0); // WS_THICKFRAME
         assert_ne!(style & 0x0001_0000, 0); // WS_MAXIMIZEBOX
+    }
+
+    #[test]
+    fn numeric_units_stepping_rgba8_split_wipe_and_responsive_scale_work_cleanly() {
+        assert_eq!(parse_numeric_input("12.5px", "px"), Some(12.5));
+        assert_eq!(parse_numeric_input(" 50 % ", "%"), Some(50.0));
+        assert_eq!(parse_numeric_input("1,25x", "x"), Some(1.25));
+        assert_eq!(parse_numeric_input("-0.0", "px"), Some(0.0));
+        assert_eq!(parse_numeric_input("px", "px"), None);
+        assert_eq!(parse_numeric_input("NaN", "px"), None);
+        assert_eq!(parse_numeric_input("12em", "px"), None);
+
+        // Stepping honors normal, fine (Alt), coarse (Shift), and extended domain bounds.
+        assert_eq!(
+            step_numeric_value(
+                Params::TextScale,
+                2.0,
+                (0.1, 5.0),
+                0.1,
+                1,
+                StepScale::Normal
+            ),
+            2.1
+        );
+        assert_eq!(
+            step_numeric_value(
+                Params::TextScale,
+                2.0,
+                (0.1, 5.0),
+                0.1,
+                1,
+                StepScale::Coarse
+            ),
+            3.0
+        );
+        assert_eq!(
+            step_numeric_value(Params::TextScale, 2.0, (0.1, 5.0), 0.1, -1, StepScale::Fine),
+            1.99
+        );
+        assert_eq!(
+            step_numeric_value(
+                Params::TextScale,
+                19.5,
+                (0.1, 5.0),
+                0.1,
+                1,
+                StepScale::Coarse
+            ),
+            20.0
+        );
+
+        assert_eq!(parse_hex_or_rgb("#11223380"), Some([0x11, 0x22, 0x33]));
+        assert_eq!(parse_hex_or_rgb("0xAABBCCDD"), Some([0xaa, 0xbb, 0xcc]));
+        assert_eq!(parse_hex_or_rgb("#112233ZZ"), None);
+
+        assert_eq!(CompareMode::Draft.cycle(), CompareMode::Split);
+        assert_eq!(CompareMode::Split.cycle(), CompareMode::Original);
+        assert_eq!(CompareMode::Original.cycle(), CompareMode::Draft);
+
+        let orig = [10u8, 10, 10, 255].repeat(40 * 40);
+        let draft = [200u8, 200, 200, 255].repeat(40 * 40);
+        let split = composite_split_preview(&orig, &draft, 40, 40, 0.5);
+        assert_eq!(&split[0..4], &[10, 10, 10, 255]);
+        assert_eq!(&split[39 * 4..39 * 4 + 4], &[200, 200, 200, 255]);
+        // Top row divider at x=19/20 is strictly achromatic R=G=B (0x12 / 0xF0)
+        assert_eq!(&split[19 * 4..19 * 4 + 4], &[0x12, 0x12, 0x12, 255]);
+        assert_eq!(&split[20 * 4..20 * 4 + 4], &[0xf0, 0xf0, 0xf0, 255]);
+
+        // Minimum, default, and maximized bounds keep controls strictly non-empty and inside client bounds.
+        for (cw, ch) in [(760, 470), (1080, 626), (1920, 1080)] {
+            for r in [
+                [24, 46, 82, 28],
+                [560, 46, 336, 28],
+                [36, 120, 496, 310],
+                [576, 126, 130, 20],
+                [964, 552, 92, 34],
+            ] {
+                let [l, t, ri, b] = scale_virtual_rect(cw, ch, r);
+                assert!(l >= 0 && t >= 0 && ri <= cw && b <= ch, "{cw}x{ch} {r:?}");
+                assert!(ri - l >= 1 && b - t >= 1);
+            }
+        }
     }
 }

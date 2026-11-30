@@ -241,7 +241,8 @@ impl Store {
         let expected = read_bytes(&path).map_err(|e| e.to_string())?;
         let mut notice = None;
         let library = if let Some(bytes) = &expected {
-            let mut lib: Library = serde_json::from_slice(bytes)
+            let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            let mut lib: Library = serde_json::from_slice(clean)
                 .map_err(|e| format!("Could not read presets: {e}"))?;
             lib.validate()?;
             lib.sort();

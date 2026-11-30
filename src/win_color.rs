@@ -20,14 +20,15 @@ use windows_sys::Win32::{
             Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW},
         },
         Input::KeyboardAndMouse::{
-            GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
-            VK_MENU, VK_RETURN,
+            GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN,
+            VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
         },
         WindowsAndMessaging::*,
     },
 };
 
 const WM_APP_COMMIT_EDIT: u32 = WM_APP + 101;
+const WM_APP_STEP_RGB: u32 = WM_APP + 102;
 const ID_HEX: i32 = 100;
 const ID_R: i32 = 101;
 const ID_G: i32 = 102;
@@ -73,11 +74,15 @@ struct State {
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
     caption_font: HFONT,
+    tooltip: HWND,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            if !self.tooltip.is_null() {
+                DestroyWindow(self.tooltip);
+            }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
             }
@@ -557,6 +562,23 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let b = child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
                 win_theme::attach_interactive_button(b);
             }
+            s.tooltip = win_theme::create_tooltip(w);
+            if !s.tooltip.is_null() {
+                for (id, msg) in [
+                    (ID_HEX, "Hex / RGB color (#RRGGBB, #RRGGBBAA, rgb(), R,G,B)"),
+                    (ID_R, "Red channel 0-255 (Up/Down ±1 · Shift ±10)"),
+                    (ID_G, "Green channel 0-255 (Up/Down ±1 · Shift ±10)"),
+                    (ID_B, "Blue channel 0-255 (Up/Down ±1 · Shift ±10)"),
+                    (ID_SYS, "Open standard Windows color dialog"),
+                    (1, "Apply color (Enter / Ctrl+Enter)"),
+                    (2, "Cancel (Esc)"),
+                ] {
+                    let h = GetDlgItem(w, id);
+                    if !h.is_null() {
+                        win_theme::add_tooltip(s.tooltip, h, msg);
+                    }
+                }
+            }
             let init = s.initial;
             set_rgb(&mut s, init);
             render_hue_bgra(20, 192, &mut s.hue_bits);
@@ -713,6 +735,25 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 commit_text_field(w, &mut s, wp as i32);
                 1
             }
+            WM_APP_STEP_RGB => {
+                let id = wp as i32;
+                if (ID_R..=ID_B).contains(&id) {
+                    let idx = (id - ID_R) as usize;
+                    let delta = if (lp & 1) != 0 { 1 } else { -1 };
+                    let step = if (lp & 2) != 0 { 10 } else { 1 };
+                    let mut rgb = s.current;
+                    let base = read_edit_string(w, id)
+                        .trim()
+                        .parse::<i32>()
+                        .unwrap_or(rgb[idx] as i32)
+                        .clamp(0, 255);
+                    rgb[idx] = (base + delta * step).clamp(0, 255) as u8;
+                    set_rgb(&mut s, rgb);
+                    sync_edits(w, &mut s);
+                    InvalidateRect(w, std::ptr::null(), 0);
+                }
+                1
+            }
             WM_COMMAND => {
                 let id = (wp & 0xffff) as i32;
                 let notify = (wp >> 16) as u32;
@@ -794,6 +835,19 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             PostMessageW(dlg, WM_COMMAND, ID_REVERT as usize, 0);
             return true;
         }
+        if !ctrl && !alt && (wp == VK_UP as usize || wp == VK_DOWN as usize) {
+            let focus = GetFocus();
+            if !focus.is_null() {
+                let cid = GetDlgCtrlID(focus);
+                if (ID_R..=ID_B).contains(&cid) {
+                    let shift = GetKeyState(VK_SHIFT as i32) < 0;
+                    let flags = (if wp == VK_UP as usize { 1isize } else { 0 })
+                        | (if shift { 2 } else { 0 });
+                    PostMessageW(dlg, WM_APP_STEP_RGB, cid as usize, flags);
+                    return true;
+                }
+            }
+        }
         if wp == VK_RETURN as usize {
             if ctrl {
                 PostMessageW(dlg, WM_COMMAND, 1, 0);
@@ -840,6 +894,7 @@ pub(crate) fn pick(
         bg_brush: unsafe { CreateSolidBrush(color(BG)) },
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
         caption_font: std::ptr::null_mut(),
+        tooltip: std::ptr::null_mut(),
     });
     let t = dialog_template();
     unsafe {

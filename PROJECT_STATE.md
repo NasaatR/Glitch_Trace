@@ -1,5 +1,23 @@
 # GlitchTrace project state
 
+## v4.7.1 Wave 2 (Split A/B Wipe, Stepping & Hardening) — 2026-11-30 (Antigravity)
+
+Compatible Wave 2 UX & validation hardening release building cleanly on `v4.7` (`a0657b7`, CI run `46325698437`).
+Version advances cleanly to `4.7.1` (`v4.7.1`, package prefix `GlitchTrace_v4.7.1`, Windows `4.7.1.0`, PiPL `4.7.1 Release build 0`); all previously issued `v4.6`, `v4.6.1`, `v4.6.2`, and `v4.7` artifacts remain immutable. All 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` remain unchanged.
+
+### Wave 2 upgrades (research-backed UX & edge-case hardening)
+- **Interactive Split A/B Preview Wipe (`src/style_editor.rs`, `src/win_style.rs`):**
+  replaced binary `\` Before/After toggle with a 3-way cycler (`CompareMode`: `Draft` -> `Split` -> `Original`, synced button title `Compare` / `Split XX%` / `Original`), cached original snapshot pixels across backdrop switches, strictly monochrome `R=G=B` `#F0F0F0`/`#121212` 2px split divider + center grip pill (`composite_split_preview`), crisp `ORIG` / `DRAFT` viewport tags, interactive click-and-drag wiping with `IDC_SIZEWE` hover cursor, double-click 50% reset, `[` / `]` keyboard nudge (`Shift` 15%), and live split persistence while scrubbing controls or auditioning presets.
+- **Precision Numeric Stepping, Color Formats & Input Integrity (`src/style_editor.rs`, `src/win_style.rs`, `src/win_color.rs`):**
+  fixed `commit_inline_edit` on `EN_KILLFOCUS` so out-of-range or invalid typed text stays visible and preserves `EM_GETMODIFY` so `Apply`/tab switching cannot silently discard errors; wired `parse_numeric_input` (accepts `px`/`%`/`x`/`s`/`deg` units, comma decimals, `-0` -> `0`) across inline and Apply-time commits; added `Up`/`Down` arrow stepping in Style Studio numeric boxes (`StepScale`: `Normal` 1×, `Alt` 0.1× fine via `WM_SYSKEYDOWN`, `Shift` 10× coarse) and Color Picker RGB fields (`±1`, `Shift ±10`); extended `parse_hex_or_rgb` with `#RRGGBBAA` / `RRGGBBAA` / `0xRRGGBBAA`; added native dark tooltips to Color Picker controls.
+- **Workflow Accelerators & Preset BOM Hardening (`src/preset_library.rs`, `src/win_style.rs`):**
+  added `Alt+Left`/`Alt+Right` preset & Text Look auditioning (`WM_SYSKEYDOWN`), `Ctrl+Tab`/`Ctrl+Shift+Tab` tab cycling (`WM_APP_TAB_STEP`), `scale_virtual_rect` bounds helper, and UTF-8 BOM tolerance in `preset_library::Store::open` (`Presets.json`).
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **153 Rust tests** (22 unit + 131 integration tests across 23 non-empty suites, including headless Win32 `CreateDialogIndirectParamW` `EN_KILLFOCUS`/`EM_GETMODIFY`/Split Wipe HWND test and 4-area Wave 2 stress tests), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.1-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.1-es3.json`), release DLL link (3,269,687 bytes, SHA-256 `a64878e16365ed92ae3516946a7a46ba842c4a1fa0cd99693ecb107a6bcbe143`), `tools/verify_pe.py --version 4.7.1`, and `tools/check_windows_load.py` passed.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.1` sync: triggered on `origin/main` push (results appended on completion).
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
+
 ## v4.7 Wave 2 — Preset Switcher, power-user Win32 navigation, precision & high-DPI hardening — 2026-11-30 (Antigravity)
 
 Compatible feature and UX hardening wave building on `v4.6.2` (`d41d862720c46b8bd79e62dfb3cebf06068c8594` / code `aaf841b733518925b73a480475e3c6e6453cae6b`).
