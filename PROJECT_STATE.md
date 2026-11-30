@@ -17,7 +17,12 @@ Version advances cleanly to `4.7.3` (`v4.7.3`, package prefix `GlitchTrace_v4.7.
 
 ### Checks & open host gates
 - Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **157 Rust tests** (25 unit + 132 integration across 23 non-empty suites), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.3-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.3-es3.json`), release DLL link (`glitchtrace.dll` 3,365,483 bytes, SHA-256 `d3d83bb8127c501ecc468f1f9918921a35f1670f2597a745860e4c384706771d`; `glitchtrace-diagnostics.exe` 1,836,920 bytes, SHA-256 `c7789790dbde1c8358044f18cf5640c91f4aa149e4dac6f990dec6f2d94f00f1`), `tools/verify_pe.py --version 4.7.3`, and `tools/check_windows_load.py` passed.
-- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.3` sync: pending push of `v4.7.3`.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.3` sync: passed (`46345626387` on commit `3c536aa88c7344e4090685c4ed77f70a16a23df8`, 3m39s, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46345626387`).
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.3`:
+  - `GlitchTrace_v4.7.3_Setup.exe`: SHA-256 `245a8accbddb2cf1ebb85edf903fefa9b3c99988972e77b1ef2bda475da677ea` (2,862,449 bytes)
+  - `GlitchTrace_v4.7.3_Portable.zip`: SHA-256 `863b9f30948f15648a8831a20f1755d0538eb25b38a9c84c3ee538019aa866af` (1,439,081 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `d13f11b0b0bc535ed11fb9dbc5c3ac614c97b64be4e68c94c1fe9e23d4f01273` (1,613,312 bytes; local `verify_pe.py --version 4.7.3` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `0178354f04db390bd7109a739ae2a0ef5cd3b89e8c031e05e40ddbdcfd148e7c` (601,088 bytes)
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
 
 ## v4.7.2 Wave 3 (Performance, GDI Lifecycle, WCAG 2.2 AA & Docs Sync) — 2026-11-30 (Antigravity)
