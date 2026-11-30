@@ -448,6 +448,9 @@ fn settings(
     }
     let dx = i.downsample_x();
     let dy = i.downsample_y();
+    if dx.den == 0 || dy.den == 0 || dx.num <= 0 || dy.num <= 0 {
+        return Err(ae::Error::InvalidParms);
+    }
     s.scale = [dx.num as f32 / dx.den as f32, dy.num as f32 / dy.den as f32];
     s.time = f64::from(i.current_time()) / f64::from(i.time_scale().max(1));
     s.time_step_sign = if i.time_step() < 0 { -1. } else { 1. };
@@ -885,7 +888,9 @@ fn sample_export(
     (||->Result<crate::coordinate_export::Export,ae::Error>{
         if i.time_scale()==0{return Err(ae::Error::InvalidParms);}
         let mut s=settings_values(p)?;
-        let dx=i.downsample_x();let dy=i.downsample_y();s.scale=[dx.num as f32/dx.den as f32,dy.num as f32/dy.den as f32];
+        let dx=i.downsample_x();let dy=i.downsample_y();
+        if dx.den==0||dy.den==0||dx.num<=0||dy.num<=0{return Err(ae::Error::InvalidParms);}
+        s.scale=[dx.num as f32/dx.den as f32,dy.num as f32/dy.den as f32];
         let mut step=i.time_step();if step==0{step=i.local_time_step();}
         if step==0{
             let pf=ae::aegp::suites::PFInterface::new()?;let layer=pf.effect_layer(i.effect_ref())?;
@@ -1616,7 +1621,8 @@ impl AdobePluginGlobal for Plugin {
             ae::Command::GlobalSetdown=>{if let Ok(stored)=self.nulls.lock() && let Some(runner)=stored.as_ref(){runner.stop();}}
             ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::ChooseFont=>{
                 let mut preset=snapshot(p)?;
-                let result=crate::win_font::choose(ae::aegp::suites::Utility::new()?.main_hwnd()?,&preset.settings.typography);
+                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
+                let result=crate::win_font::choose(owner,&preset.settings.typography);
                 match result {Ok(Some((family,bold)))=>{preset.settings.typography.font_family=family;preset.settings.typography.bold=bold;preset.settings.typography.system_font=true;apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);},Ok(None)=>{},Err(e)=>{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
             }
             ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index),Params::LabelFont|Params::LabelBold)=>{
@@ -1625,7 +1631,8 @@ impl AdobePluginGlobal for Plugin {
                 apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);
             }
             ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::StyleEditor=>{
-                match crate::win_style::edit(snapshot(p)?,ae::aegp::suites::Utility::new()?.main_hwnd()?){Ok(Some(preset))=>{apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);},Ok(None)=>{},Err(e)=>{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
+                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
+                match crate::win_style::edit(snapshot(p)?,owner){Ok(Some(preset))=>{apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);},Ok(None)=>{},Err(e)=>{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
             }
             ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index),Params::BakeNulls|Params::BakeExport)=>{
                 let runner=self.nulls.lock().map_err(|_|ae::Error::BadCallbackParameter)?.clone();
@@ -1754,14 +1761,39 @@ impl AdobePluginGlobal for Plugin {
                 }
             }
             ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::Diagnostics=>{
-                let last=self.last.lock().map(|v|v.clone()).unwrap_or_else(|_|"Render report unavailable".into());
+                let last=self.last.lock().map(|v|v.clone()).unwrap_or_else(|_|"Render report unavailable\r\n".into());
                 let error=self.error.lock().map(|v|v.clone()).unwrap_or_else(|_|"Error report unavailable".into());
-                let report=format!("GlitchTrace {}\r\nBuild: {}\r\nOS: {} / {}\r\nHost ID: {:?}\r\nAE effect API: {:?}\r\nRenderer actually used: CPU / SmartFX / 8-16-32 bpc / GPU backend not implemented / MFR not advertised\r\nLatest process-wide render (may belong to another instance):\r\n{}Last recorded error: {}\r\n\r\nReproduction: [describe the steps]\r\nExpected / actual: [describe]\r\nAE version/build: [Help > About After Effects]\r\n",env!("GLITCHTRACE_DISPLAY_VERSION"),env!("GLITCHTRACE_BUILD_SHA"),std::env::consts::OS,std::env::consts::ARCH,in_data.application_id(),in_data.version(),last,if error.is_empty(){"none"}else{&error});
                 let action=self.nulls.lock().ok().and_then(|r|r.as_ref().map(|r|r.status())).unwrap_or_else(||"Null action unavailable".into());
-                let report=format!("{report}\r\nLast Create AE Nulls action: {action}\r\n");
+                let scripting=match ae::aegp::suites::Utility::new().and_then(|u|u.is_scripting_available()){
+                    Ok(true)=>"available".into(),
+                    Ok(false)=>"disabled in AE Preferences".into(),
+                    Err(e)=>format!("unavailable ({e:?})"),
+                };
+                let profile=snapshot(p)
+                    .map(|snap|crate::diagnostics::summarize_instance_settings(&snap.settings,snap.label_content))
+                    .unwrap_or_else(|e|format!("unavailable ({e:?})"));
+                let report=crate::diagnostics::format_effect_report(
+                    env!("GLITCHTRACE_DISPLAY_VERSION"),
+                    env!("GLITCHTRACE_BUILD_SHA"),
+                    &format!("{:?}", in_data.application_id()),
+                    &format!("{:?}", in_data.version()),
+                    &scripting,
+                    &action,
+                    &profile,
+                    &last,
+                    &error,
+                );
                 match copy_report(&report) {
                     Ok(())=>out.set_return_msg("Diagnostic report copied. Paste it into the chat.\rFor Windows/GPU details run glitchtrace-diagnostics.exe from the plugin folder."),
-                    Err(e)=>{out.set_return_msg(&format!("Could not copy diagnostic report: {e}.\rRun glitchtrace-diagnostics.exe from the plugin folder."));out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
+                    Err(e)=>{
+                        let saved=crate::diagnostics::save_fallback_report("effect",&report);
+                        let msg=match saved{
+                            Ok(path)=>format!("Clipboard busy ({e}); saved report to {}.\rRun glitchtrace-diagnostics.exe for GPU/AE install info.",crate::diagnostics::redact_user_paths(&path.display().to_string())),
+                            Err(write_err)=>format!("Could not copy or save diagnostic report: {e}; {write_err}.\rRun glitchtrace-diagnostics.exe from the plugin folder."),
+                        };
+                        out.set_return_msg(&msg);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);
+                    }
                 }
             }
             _=>{}

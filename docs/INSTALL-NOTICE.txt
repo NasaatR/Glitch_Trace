@@ -1,6 +1,6 @@
-GlitchTrace v4.7.2 — Made by Nasaat
+GlitchTrace v4.7.3 — Made by Nasaat
 
-Close AE and run GlitchTrace_v4.7.2_Setup.exe over the previous version. Identified
+Close AE and run GlitchTrace_v4.7.3_Setup.exe over the previous version. Identified
 older copies are retired, with recovery outside Adobe. Personal presets and AE
 projects are not changed by installation.
 

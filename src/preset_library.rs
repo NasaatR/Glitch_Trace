@@ -151,6 +151,129 @@ impl Library {
     fn sort(&mut self) {
         self.presets.sort_by_cached_key(|p| p.name.to_lowercase());
     }
+    fn unique_pack_name(&self, base: &str) -> String {
+        for n in 2..=MAX_PRESETS * 2 + 4 {
+            let suffix = format!(" ({n})");
+            let mut prefix = base.trim().to_string();
+            while !prefix.is_empty()
+                && prefix.encode_utf16().count() + suffix.encode_utf16().count() > MAX_NAME_UNITS
+            {
+                prefix.pop();
+            }
+            let candidate = format!("{}{suffix}", prefix.trim_end());
+            if self.unique_name(&candidate, None).is_ok() {
+                return candidate;
+            }
+        }
+        self.next_name("Pack")
+    }
+    pub fn pack_for_ids(&self, ids: Option<&[String]>) -> Result<Self, String> {
+        let presets = match ids {
+            None => self.presets.clone(),
+            Some(wanted) => self
+                .presets
+                .iter()
+                .filter(|p| wanted.iter().any(|id| id == &p.id))
+                .cloned()
+                .collect(),
+        };
+        if presets.is_empty() {
+            return Err("No saved presets to export in this pack.".into());
+        }
+        let pack = Self { schema: 1, presets };
+        pack.validate()?;
+        Ok(pack)
+    }
+    pub fn to_pack_json(&self) -> Result<String, String> {
+        self.validate()?;
+        if self.presets.is_empty() {
+            return Err("Save at least one custom preset before exporting a pack.".into());
+        }
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+    pub fn from_pack_json(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("Preset pack exceeds the 1 MiB storage limit.".into());
+        }
+        let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        let mut pack: Self =
+            serde_json::from_slice(clean).map_err(|e| format!("Invalid preset pack: {e}"))?;
+        pack.validate()?;
+        if pack.presets.is_empty() {
+            return Err("The selected preset pack contains no presets.".into());
+        }
+        pack.sort();
+        Ok(pack)
+    }
+    pub fn merge_pack(&mut self, pack: &Self) -> Result<PackImportStats, String> {
+        pack.validate()?;
+        let mut next = self.clone();
+        let mut stats = PackImportStats::default();
+        for entry in &pack.presets {
+            let lower = entry.name.to_lowercase();
+            if let Some(existing) = next.presets.iter().find(|p| p.name.to_lowercase() == lower) {
+                if crate::controls::same_values(&existing.preset, &entry.preset) {
+                    stats.skipped_identical += 1;
+                    continue;
+                }
+                if next.presets.len() >= MAX_PRESETS {
+                    stats.truncated += 1;
+                    continue;
+                }
+                let renamed = next.unique_pack_name(&entry.name);
+                next.add(&renamed, entry.preset.clone())?;
+                stats.added += 1;
+                stats.renamed += 1;
+            } else {
+                if next.presets.len() >= MAX_PRESETS {
+                    stats.truncated += 1;
+                    continue;
+                }
+                next.add(&entry.name, entry.preset.clone())?;
+                stats.added += 1;
+            }
+        }
+        if stats.added == 0 && stats.truncated > 0 {
+            return Err(
+                "Preset library already holds 64 presets. Delete unused presets or choose Replace."
+                    .into(),
+            );
+        }
+        next.validate()?;
+        *self = next;
+        Ok(stats)
+    }
+    pub fn replace_pack(&mut self, mut pack: Self) -> Result<usize, String> {
+        pack.validate()?;
+        pack.sort();
+        let count = pack.presets.len();
+        *self = pack;
+        Ok(count)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PackImportStats {
+    pub added: usize,
+    pub skipped_identical: usize,
+    pub renamed: usize,
+    pub truncated: usize,
+}
+
+impl PackImportStats {
+    pub fn summary(self) -> String {
+        let mut parts = vec![format!("+{} added", self.added)];
+        if self.renamed > 0 {
+            parts.push(format!("{} renamed", self.renamed));
+        }
+        if self.skipped_identical > 0 {
+            parts.push(format!("{} unchanged", self.skipped_identical));
+        }
+        if self.truncated > 0 {
+            parts.push(format!("{} skipped (64 cap)", self.truncated));
+        }
+        format!("Imported pack: {} (Undo restores).", parts.join(", "))
+    }
 }
 fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let f = match fs::File::open(path) {

@@ -30,7 +30,7 @@ use windows_sys::Win32::{
             OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         },
         Input::KeyboardAndMouse::{
-            GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
         },
         WindowsAndMessaging::*,
     },
@@ -44,7 +44,15 @@ const ID_SET_DEFAULT: i32 = 112;
 const ID_LOAD_DEFAULT: i32 = 113;
 const ID_EXPORT: i32 = 114;
 const ID_IMPORT: i32 = 115;
+const ID_CLEAR_DEFAULT: i32 = 116;
+const ID_APPLY_LOOK: i32 = 117;
 const ID_CLOSE: i32 = 2;
+
+#[derive(Clone)]
+pub(crate) enum SnapshotOutcome {
+    ReplaceAll(Preset),
+    ApplyLook(Preset),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatusKind {
@@ -56,20 +64,25 @@ enum StatusKind {
 struct State {
     initial_json: String,
     initial_preset: Option<Preset>,
+    baseline: Option<Preset>,
     initial_name: String,
-    result: Option<Preset>,
+    result: Option<SnapshotOutcome>,
     status: String,
     status_kind: StatusKind,
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
     mono_font: HFONT,
     caption_font: HFONT,
+    tooltip: HWND,
     paint_cache: PaintCache,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            if !self.tooltip.is_null() {
+                DestroyWindow(self.tooltip);
+            }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
             }
@@ -146,18 +159,44 @@ fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
+fn diff_phrase(s: &State, preset: &Preset) -> String {
+    match s.baseline.as_ref().or(s.initial_preset.as_ref()) {
+        Some(base) => {
+            let summary = style_editor::preset_diff_summary(base, preset);
+            let target = if s.baseline.is_some() {
+                "vs current"
+            } else {
+                "vs opened"
+            };
+            if summary.total == 0 {
+                format!("Valid schema-1 · matches {target}.")
+            } else {
+                format!("Valid schema-1 · {} ({target}).", summary.format_compact())
+            }
+        }
+        None => "Valid schema-1 JSON · ready to apply, save, or promote.".into(),
+    }
+}
+
+unsafe fn sync_default_buttons(w: HWND) {
+    let has_default = presets::default_path().ok().is_some_and(|p| p.is_file());
+    let flag = i32::from(has_default);
+    unsafe {
+        for id in [ID_LOAD_DEFAULT, ID_CLEAR_DEFAULT] {
+            let h = GetDlgItem(w, id);
+            if !h.is_null() {
+                EnableWindow(h, flag);
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+        }
+    }
+}
+
 unsafe fn update_live_validation(w: HWND, s: &mut State) {
     let raw = unsafe { read_control_text(w, ID_JSON, 131072) };
     match parse_editor_json(&raw) {
         Ok(preset) => {
-            s.status = match &s.initial_preset {
-                Some(base) => match style_editor::preset_diff_count(base, &preset) {
-                    0 => "Valid schema-1 JSON · matches opened snapshot.".into(),
-                    1 => "Valid schema-1 JSON · 1 field changed vs opened snapshot.".into(),
-                    n => format!("Valid schema-1 JSON · {n} fields changed vs opened snapshot."),
-                },
-                None => "Valid schema-1 JSON · ready to apply, save, or promote.".into(),
-            };
+            s.status = diff_phrase(s, &preset);
             s.status_kind = StatusKind::Info;
         }
         Err(e) => {
@@ -316,31 +355,69 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
             SendMessageW(json_edit, EM_SETLIMITTEXT, 131072, 0);
             SetDlgItemTextW(w, ID_JSON, wide(&to_crlf(&s.initial_json)).as_ptr());
 
-            child(w, "STATIC", "Preset name", 0xffff, [16, 344, 72, 20], 0);
+            child(w, "STATIC", "Preset name", 0xffff, [16, 342, 66, 20], 0);
             let name_edit = child(
                 w,
                 "EDIT",
                 &s.initial_name,
                 ID_NAME,
-                [90, 340, 148, 22],
+                [84, 340, 124, 22],
                 WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
             );
             win_theme::attach_edit_enhancements(name_edit, w, ID_NAME, 0);
             SendMessageW(name_edit, EM_SETLIMITTEXT, 64, 0);
 
             for (id, title, r) in [
-                (ID_SAVE_PRESET, "Save Preset", [244, 338, 92, 26]),
-                (ID_SET_DEFAULT, "Set My Default", [342, 338, 102, 26]),
-                (ID_LOAD_DEFAULT, "Load My Default", [450, 338, 108, 26]),
-                (ID_COPY, "Copy JSON", [16, 420, 92, 28]),
-                (ID_IMPORT, "Import .json…", [114, 420, 98, 28]),
-                (ID_EXPORT, "Export .json…", [218, 420, 98, 28]),
-                (1, "Apply Live", [432, 420, 102, 28]),
+                (ID_SAVE_PRESET, "Save Preset", [214, 338, 88, 26]),
+                (ID_SET_DEFAULT, "Set Default", [308, 338, 92, 26]),
+                (ID_LOAD_DEFAULT, "Load Default", [406, 338, 102, 26]),
+                (ID_CLEAR_DEFAULT, "Clear Default", [514, 338, 110, 26]),
+                (ID_COPY, "Copy JSON", [16, 420, 84, 28]),
+                (ID_IMPORT, "Import .json…", [106, 420, 96, 28]),
+                (ID_EXPORT, "Export .json…", [208, 420, 96, 28]),
+                (ID_APPLY_LOOK, "Apply Look", [336, 420, 96, 28]),
+                (1, "Apply All", [438, 420, 96, 28]),
                 (ID_CLOSE, "Close", [540, 420, 84, 28]),
             ] {
                 let b = child(w, "BUTTON", title, id, r, WS_TABSTOP | BS_OWNERDRAW as u32);
                 win_theme::attach_interactive_button(b);
             }
+            s.tooltip = win_theme::create_tooltip(w);
+            if !s.tooltip.is_null() {
+                for (id, msg) in [
+                    (
+                        ID_SAVE_PRESET,
+                        "Save validated JSON snapshot as a named preset in Presets.json",
+                    ),
+                    (
+                        ID_SET_DEFAULT,
+                        "Promote validated JSON snapshot to My Default (MyDefault.json)",
+                    ),
+                    (
+                        ID_LOAD_DEFAULT,
+                        "Load saved My Default into the snapshot editor",
+                    ),
+                    (
+                        ID_CLEAR_DEFAULT,
+                        "Remove MyDefault.json (bundled GlitchTrace Default stays intact)",
+                    ),
+                    (
+                        ID_APPLY_LOOK,
+                        "Merge visual appearance only — keeps Detection, Tracking & Text content",
+                    ),
+                    (
+                        1,
+                        "Apply all 83 settings and raw text/template (Ctrl+Enter / Ctrl+S)",
+                    ),
+                    (ID_CLOSE, "Close without applying changes (Esc)"),
+                ] {
+                    let h = GetDlgItem(w, id);
+                    if !h.is_null() {
+                        win_theme::add_tooltip(s.tooltip, h, msg);
+                    }
+                }
+            }
+            sync_default_buttons(w);
             return 1;
         }
         let ptr = GetWindowLongPtrW(w, GWLP_USERDATA) as *const RefCell<State>;
@@ -351,17 +428,25 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         if m == WM_COMMAND && (wp >> 16) as u32 == BN_CLICKED {
             let id = (wp & 0xffff) as i32;
             if matches!(id, ID_IMPORT | ID_EXPORT) {
+                enum FileOutcome {
+                    Exported(String),
+                    Imported {
+                        pretty: String,
+                        preset: Box<Preset>,
+                        msg: String,
+                    },
+                }
                 let raw = read_control_text(w, ID_JSON, 131072);
-                let result: Result<Option<(String, String)>, String> = if id == ID_EXPORT {
+                let result: Result<Option<FileOutcome>, String> = if id == ID_EXPORT {
                     parse_editor_json(&raw).and_then(|preset| {
                         let Some(path) = choose_json_path(w, true)? else {
                             return Ok(None);
                         };
                         presets::save(&path, &preset).map_err(|e| e.to_string())?;
-                        Ok(Some((
-                            String::new(),
-                            format!("Exported verified snapshot to {}.", path.display()),
-                        )))
+                        Ok(Some(FileOutcome::Exported(format!(
+                            "Exported verified snapshot to {}.",
+                            path.display()
+                        ))))
                     })
                 } else {
                     match choose_json_path(w, false) {
@@ -372,12 +457,13 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                                 .take(128 * 1024 + 1)
                                 .read_to_end(&mut bytes)
                                 .map_err(|e| e.to_string())?;
-                            let preset = Preset::from_json(&bytes)?;
+                            let preset = Box::new(Preset::from_json(&bytes)?);
                             let pretty = preset.to_json()?;
-                            Ok(Some((
+                            Ok(Some(FileOutcome::Imported {
                                 pretty,
-                                format!("Loaded {} — click Apply Live to preview.", path.display()),
-                            )))
+                                preset,
+                                msg: format!("Loaded {}", path.display()),
+                            }))
                         })(),
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
@@ -385,11 +471,17 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 };
                 if let Ok(mut s) = cell.try_borrow_mut() {
                     match result {
-                        Ok(Some((new_json, msg))) => {
-                            if !new_json.is_empty() {
-                                SetDlgItemTextW(w, ID_JSON, wide(&to_crlf(&new_json)).as_ptr());
-                            }
+                        Ok(Some(FileOutcome::Exported(msg))) => {
                             s.status = msg;
+                            s.status_kind = StatusKind::Success;
+                        }
+                        Ok(Some(FileOutcome::Imported {
+                            pretty,
+                            preset,
+                            msg,
+                        })) => {
+                            SetDlgItemTextW(w, ID_JSON, wide(&to_crlf(&pretty)).as_ptr());
+                            s.status = format!("{msg} · {}", diff_phrase(&s, &preset));
                             s.status_kind = StatusKind::Success;
                         }
                         Ok(None) => {}
@@ -474,7 +566,18 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 match id {
                     1 => match parse_editor_json(&raw) {
                         Ok(preset) => {
-                            s.result = Some(preset);
+                            s.result = Some(SnapshotOutcome::ReplaceAll(preset));
+                            win_theme::end_modal_dialog(w, 1);
+                        }
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                        }
+                    },
+                    ID_APPLY_LOOK => match parse_editor_json(&raw) {
+                        Ok(preset) => {
+                            s.result = Some(SnapshotOutcome::ApplyLook(preset));
                             win_theme::end_modal_dialog(w, 1);
                         }
                         Err(e) => {
@@ -540,6 +643,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         })();
                         match res {
                             Ok(msg) => {
+                                sync_default_buttons(w);
                                 s.status = msg;
                                 s.status_kind = StatusKind::Success;
                             }
@@ -550,19 +654,40 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         }
                     }
                     ID_LOAD_DEFAULT => {
-                        let res = (|| -> Result<String, String> {
+                        let res = (|| -> Result<(String, Preset), String> {
                             let path = presets::default_path()?;
                             let preset = presets::load(&path)
                                 .map_err(|e| e.to_string())?
-                                .ok_or("No My Default saved yet. Click Set My Default first.")?;
-                            preset.to_json()
+                                .ok_or("No My Default saved yet. Click Set Default first.")?;
+                            Ok((preset.to_json()?, preset))
                         })();
                         match res {
-                            Ok(pretty) => {
+                            Ok((pretty, preset)) => {
                                 SetDlgItemTextW(w, ID_JSON, wide(&to_crlf(&pretty)).as_ptr());
                                 s.status =
-                                    "Loaded My Default — click Apply Live to preview it.".into();
+                                    format!("Loaded My Default · {}", diff_phrase(&s, &preset));
                                 s.status_kind = StatusKind::Success;
+                            }
+                            Err(e) => {
+                                s.status = e;
+                                s.status_kind = StatusKind::Error;
+                            }
+                        }
+                    }
+                    ID_CLEAR_DEFAULT => {
+                        let res = (|| -> Result<String, String> {
+                            let path = presets::default_path()?;
+                            presets::clear(&path).map_err(|e| e.to_string())?;
+                            Ok(
+                                "Cleared My Default (MyDefault.json). GlitchTrace Default stays intact."
+                                    .into(),
+                            )
+                        })();
+                        match res {
+                            Ok(msg) => {
+                                sync_default_buttons(w);
+                                s.status = msg;
+                                s.status_kind = StatusKind::Info;
                             }
                             Err(e) => {
                                 s.status = e;
@@ -648,9 +773,11 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
 pub(crate) fn open(
     owner: HWND,
     initial_json: String,
+    current_baseline: Option<&Preset>,
     initial_notice: Option<(&str, bool)>,
-) -> Result<Option<Preset>, String> {
+) -> Result<Option<SnapshotOutcome>, String> {
     let initial_preset = parse_editor_json(&initial_json).ok();
+    let baseline = current_baseline.cloned();
     let suggested_name = preset_library::path()
         .ok()
         .and_then(|p| Store::open(p, None).ok())
@@ -659,15 +786,32 @@ pub(crate) fn open(
     let (status, status_kind) = match initial_notice {
         Some((msg, true)) => (msg.to_owned(), StatusKind::Error),
         Some((msg, false)) => (msg.to_owned(), StatusKind::Info),
-        None => (
-            "Edit or paste schema-1 JSON, copy, export/import .json, or promote to My Default."
-                .into(),
-            StatusKind::Info,
-        ),
+        None => {
+            let diff = match (baseline.as_ref().or(initial_preset.as_ref()), &initial_preset) {
+                (Some(base), Some(opened)) => {
+                    let s = style_editor::preset_diff_summary(base, opened);
+                    if s.total == 0 {
+                        "Edit/paste schema-1 JSON · Apply Look preserves Detection/Text · Apply All replaces all."
+                            .into()
+                    } else {
+                        format!(
+                            "Opened snapshot ({}) · Apply Look keeps Detection/Text.",
+                            s.format_compact()
+                        )
+                    }
+                }
+                _ => {
+                    "Edit or paste schema-1 JSON, copy, export/import .json, or promote to My Default."
+                        .into()
+                }
+            };
+            (diff, StatusKind::Info)
+        }
     };
     let state = RefCell::new(State {
         initial_json,
         initial_preset,
+        baseline,
         initial_name: suggested_name,
         result: None,
         status,
@@ -676,6 +820,7 @@ pub(crate) fn open(
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
         mono_font: std::ptr::null_mut(),
         caption_font: std::ptr::null_mut(),
+        tooltip: std::ptr::null_mut(),
         paint_cache: PaintCache::default(),
     });
     let t = dialog_template();

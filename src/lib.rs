@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod core;
+pub mod diagnostics;
 pub mod frame;
 #[cfg(target_os = "windows")]
 mod host;

@@ -13,6 +13,9 @@ pub const COPY: usize = 116;
 pub const IMPORT: usize = 117;
 pub const SET_DEFAULT: usize = 118;
 pub const SNAPSHOT: usize = 119;
+pub const EXPORT_PACK: usize = 120;
+pub const IMPORT_PACK: usize = 121;
+pub const APPLY_LOOK: usize = 122;
 
 pub fn presets() -> Vec<u32> {
     fn word(b: &mut Vec<u8>, v: u16) {
@@ -44,8 +47,8 @@ pub fn presets() -> Vec<u32> {
     let mut b = Vec::new();
     dword(&mut b, 0x80c8_08c0);
     dword(&mut b, 0);
-    word(&mut b, 18);
-    for v in [0, 0, 376, 230] {
+    word(&mut b, 21);
+    for v in [0, 0, 376, 252] {
         word(&mut b, v);
     }
     word(&mut b, 0);
@@ -59,7 +62,7 @@ pub fn presets() -> Vec<u32> {
         [8, 7, 360, 11],
         0xffff,
         0x0082,
-        "Filter presets, save current effect, or promote a snapshot to My Default.",
+        "Filter presets, save current effect, export/import packs, or set My Default.",
     );
     item(
         &mut b,
@@ -73,7 +76,7 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x50a1_0151,
-        [8, 40, 166, 158],
+        [8, 40, 166, 180],
         LIST as u16,
         0x0083,
         "",
@@ -105,6 +108,8 @@ pub fn presets() -> Vec<u32> {
         (IMPORT, "Paste as New", 280, 122, 88),
         (SET_DEFAULT, "Set Default", 184, 144, 88),
         (SNAPSHOT, "JSON…", 280, 144, 88),
+        (EXPORT_PACK, "Export Pack…", 184, 166, 88),
+        (IMPORT_PACK, "Import Pack…", 280, 166, 88),
     ] {
         item(
             &mut b,
@@ -118,13 +123,21 @@ pub fn presets() -> Vec<u32> {
     item(
         &mut b,
         0x5000_0000,
-        [184, 168, 184, 30],
+        [184, 190, 184, 30],
         STATUS as u16,
         0x0082,
         "",
     );
-    item(&mut b, 0x5001_0001, [184, 204, 88, 18], 1, 0x0080, "Apply");
-    item(&mut b, 0x5001_0000, [280, 204, 88, 18], 2, 0x0080, "Close");
+    item(&mut b, 0x5001_0001, [184, 226, 58, 18], 1, 0x0080, "Apply");
+    item(
+        &mut b,
+        0x5001_0000,
+        [246, 226, 66, 18],
+        APPLY_LOOK as u16,
+        0x0080,
+        "Apply Look",
+    );
+    item(&mut b, 0x5001_0000, [316, 226, 52, 18], 2, 0x0080, "Close");
     let mut aligned = vec![0u32; b.len().div_ceil(4)];
     unsafe {
         std::ptr::copy_nonoverlapping(b.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), b.len());

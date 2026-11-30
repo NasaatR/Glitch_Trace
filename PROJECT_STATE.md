@@ -1,5 +1,25 @@
 # GlitchTrace project state
 
+## v4.7.3 Wave 4 (Snapshot Merge, Preset Packs, Scenes & Sanitized Diagnostics) — 2026-11-30 (Antigravity)
+
+Compatible Wave 4 power-workflow, snapshot merge/diff, diagnostics hardening, and documentation upgrade building cleanly on `v4.7.2` (`7ce3742`, CI run `46328640615`).
+Version advances cleanly to `4.7.3` (`v4.7.3`, package prefix `GlitchTrace_v4.7.3`, Windows `4.7.3.0`, PiPL `4.7.3 Release build 0`); all previously issued `v4.6`, `v4.6.1`, `v4.6.2`, `v4.7`, `v4.7.1`, and `v4.7.2` artifacts remain immutable. All 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` remain unchanged.
+
+### Wave 4 upgrades
+- **Non-Destructive Snapshot Merge, Categorized Diff & Default Clearing (`src/style_editor.rs`, `src/win_snapshot.rs`, `src/win_style.rs`, `src/win_presets.rs`):**
+  added categorized `DiffSummary` (`Text`, `Plate`, `Boxes`, `Markers`, `Lines`, `Motion`, `Detection`, `Tracking`) and `preset_diff_summary`, non-destructive `merge_appearance_look` (**Apply Look**) transferring visual styling across tabs while preserving Detection, Stabilization, Tracking/Export, and active `LabelContent`/Custom/Template text, `SnapshotOutcome { ReplaceAll, ApplyLook }`, and **Clear Default** (`MyDefault.json`) alongside live `MyDefault.json` file-presence states and tooltips in **Settings Snapshot**.
+- **Portable Multi-Preset Packs & Presets Ergonomics (`src/preset_library.rs`, `src/dialog_template.rs`, `src/win_presets.rs`):**
+  added `Library::pack_for_ids`, `to_pack_json`, `from_pack_json` (UTF-8 BOM-safe), `merge_pack` (identical skip + collision rename + 64-cap enforcement), `replace_pack`, `unique_pack_name`, and `PackImportStats`; exposed **Export Pack…** (filtered or full), **Import Pack…** (Merge vs Replace, 1-click **Undo**), and **Apply Look** in `Manage Presets` (`376x252`, `21` items); fixed `Ctrl+Enter` inside the preset `NAME` edit to apply instead of saving.
+- **Style Studio Sample Scenes & Shortcut Ergonomics (`src/style_editor.rs`, `src/win_style.rs`):**
+  added `PreviewScene` (`Trio` / `Cluster` / `Edges`, button & hotkey `M`), backdrop hotkey `B` (`WM_APP_CYCLE_BG`), `Ctrl+Shift+C` / `Ctrl+Shift+V` JSON snapshot hotkeys anywhere, APG `Home`/`End` navigation across tabs/backdrops/segmented controls, and a themed dark **`? Shortcuts`** dialog (`F1` / `?` via `open_shortcuts_modal`).
+- **Sanitized Diagnostics & Host Hardening (`src/diagnostics.rs`, `src/lib.rs`, `src/host.rs`, `src/bin/glitchtrace-diagnostics.rs`):**
+  unified diagnostics formatting with UTF-8-safe Windows username/profile path redaction (`redact_user_paths`), `MyDefault.json`/`Presets.json` store health audit (`store_health_summary_in`), duplicate active `.aex` scan across MediaCore & After Effects folders (`scan_installed_aex_in`), AE scripting availability + secret-free instance profile (`summarize_instance_settings`) in `Copy Diagnostic Report`, atomic `.txt` fallback save (`save_fallback_report`) when clipboard is busy, `GetDpiForSystem` DPI reporting in `glitchtrace-diagnostics.exe`, and zero-denominator downsample (`dx.den == 0 || dy.den == 0 || dx.num <= 0 || dy.num <= 0`) + optional AE owner HWND fallback hardening in `src/host.rs`.
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **157 Rust tests** (25 unit + 132 integration across 23 non-empty suites), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.3-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.3-es3.json`), release DLL link (`glitchtrace.dll` 3,365,483 bytes, SHA-256 `d3d83bb8127c501ecc468f1f9918921a35f1670f2597a745860e4c384706771d`; `glitchtrace-diagnostics.exe` 1,836,920 bytes, SHA-256 `c7789790dbde1c8358044f18cf5640c91f4aa149e4dac6f990dec6f2d94f00f1`), `tools/verify_pe.py --version 4.7.3`, and `tools/check_windows_load.py` passed.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.3` sync: pending push of `v4.7.3`.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
+
 ## v4.7.2 Wave 3 (Performance, GDI Lifecycle, WCAG 2.2 AA & Docs Sync) — 2026-11-30 (Antigravity)
 
 Compatible Wave 3 final polish, accessibility, lifecycle, and documentation pass building cleanly on `v4.7.1` (`d6743e8`, CI run `46327215812`).

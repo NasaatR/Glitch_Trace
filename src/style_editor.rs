@@ -528,26 +528,139 @@ pub fn page_diff_count(a: &Preset, b: &Preset, page: usize) -> usize {
     count
 }
 
-/// Counts total semantic differences across all 83 controls and raw text/font properties.
-pub fn preset_diff_count(a: &Preset, b: &Preset) -> usize {
-    let mut count = controls::values(a)
-        .into_iter()
-        .zip(controls::values(b))
-        .filter(|((_, x), (_, y))| match (x, y) {
+/// Categorized difference summary between two presets for pre-flight Snapshot previews.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffSummary {
+    pub total: usize,
+    pub text: usize,
+    pub plate: usize,
+    pub boxes: usize,
+    pub markers: usize,
+    pub lines: usize,
+    pub motion: usize,
+    pub detection: usize,
+    pub tracking: usize,
+}
+
+impl DiffSummary {
+    pub fn format_compact(&self) -> String {
+        if self.total == 0 {
+            return "matches current".into();
+        }
+        let mut parts = Vec::new();
+        for (name, count) in [
+            ("Text", self.text),
+            ("Plate", self.plate),
+            ("Boxes", self.boxes),
+            ("Markers", self.markers),
+            ("Lines", self.lines),
+            ("Motion", self.motion),
+            ("Detection", self.detection),
+            ("Tracking", self.tracking),
+        ] {
+            if count > 0 {
+                parts.push(format!("{name}: {count}"));
+            }
+        }
+        let word = if self.total == 1 { "field" } else { "fields" };
+        if parts.is_empty() {
+            format!("{} {word} changed", self.total)
+        } else {
+            format!("{} {word} changed ({})", self.total, parts.join(", "))
+        }
+    }
+}
+
+/// Computes categorized semantic differences between `a` and `b` matching `preset_diff_count`.
+pub fn preset_diff_summary(a: &Preset, b: &Preset) -> DiffSummary {
+    use Params::*;
+    let mut out = DiffSummary::default();
+    for ((id, x), (_, y)) in controls::values(a).into_iter().zip(controls::values(b)) {
+        let differed = match (x, y) {
             (Value::Number(u), Value::Number(v)) => (u - v).abs() > 1e-4,
             (u, v) => u != v,
-        })
-        .count();
+        };
+        if !differed {
+            continue;
+        }
+        out.total += 1;
+        match id {
+            Text | LabelMode | TextColor | TextScale | TextOffset | LabelPosition | LabelAlign
+            | LabelOffsetX | LabelKeepInFrame | LabelAvoidOverlap | LabelReadout
+            | LabelDecimals | LabelCoordinateStep | LabelOpacity | LabelFont | SystemFont
+            | LabelBold | LabelMaxCount => out.text += 1,
+            LabelBackground
+            | LabelBackgroundColor
+            | LabelBackgroundOpacity
+            | LabelPaddingX
+            | LabelPaddingY
+            | LabelRadius
+            | LabelStyle
+            | LabelDecoration
+            | LabelStyleWidth
+            | LabelTracking => out.plate += 1,
+            Boxes | BorderColor | BorderWidth | FillColor | FillOpacity | BoxGaps | BoxGapSize => {
+                out.boxes += 1
+            }
+            Markers | MarkerType | MarkerColor | MarkerSize | MarkerWidth => out.markers += 1,
+            Lines | LineColor | LineOpacity | LineWidth | Curvature | Dashed | DashLength
+            | GapLength | Arrows | ArrowSize | ArrowAngle | ArrowPosition | ArrowFilled => {
+                out.lines += 1
+            }
+            TrailsEnabled | TrailFrames | TrailStyle | TrailColor | TrailWidth | TrailOpacity
+            | TrailFade | VelocityVectors | VelocityScale | SpeedUnits => out.motion += 1,
+            KeyColor | Threshold | ShowMask | Alpha | Blur | Quality | MinRegionArea => {
+                out.detection += 1
+            }
+            StabilizeEnabled | StabilizeStrength | StabilizeFrames | StabilizeDistance
+            | StabilizeScope | BakeRange | BakeStep | BakeGap | BakeMinFrames | BakeDistance
+            | BakePredict | ExportRange | ExportSource => out.tracking += 1,
+            _ => out.text += 1,
+        }
+    }
     if a.custom_text != b.custom_text {
-        count += 1;
+        out.total += 1;
+        out.text += 1;
     }
     if a.text_template != b.text_template {
-        count += 1;
+        out.total += 1;
+        out.text += 1;
     }
     if a.settings.typography.font_family != b.settings.typography.font_family {
-        count += 1;
+        out.total += 1;
+        out.text += 1;
     }
-    count
+    out
+}
+
+/// Transfers visual appearance across Text/Plate/Boxes/Markers/Lines/Motion from `incoming` onto `current`,
+/// preserving Detection, Stabilization, Tracking/Export, and the active label content & raw text/template.
+pub fn merge_appearance_look(current: &Preset, incoming: &Preset) -> Result<Preset, String> {
+    current.validate()?;
+    incoming.validate()?;
+    let mut next = incoming.clone();
+    next.settings.key = current.settings.key;
+    next.settings.threshold = current.settings.threshold;
+    next.settings.show_mask = current.settings.show_mask;
+    next.settings.alpha_layer = current.settings.alpha_layer;
+    next.settings.blur = current.settings.blur;
+    next.settings.quality = current.settings.quality;
+    next.settings.min_region_area = current.settings.min_region_area;
+    next.settings.stabilization = current.settings.stabilization.clone();
+    next.settings.export = current.settings.export.clone();
+    next.label_content = current.label_content;
+    next.custom_text = current.custom_text.clone();
+    next.text_template = current.text_template.clone();
+    next.settings.label_mode = current.settings.label_mode;
+    next.settings.custom_text = current.settings.custom_text.clone();
+    next.settings.template = current.settings.template.clone();
+    next.validate()?;
+    Ok(next)
+}
+
+/// Counts total semantic differences across all 83 controls and raw text/font properties.
+pub fn preset_diff_count(a: &Preset, b: &Preset) -> usize {
+    preset_diff_summary(a, b).total
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -854,6 +967,104 @@ impl HistoryStack {
 
 pub const VIRTUAL_W: f32 = 1080.0;
 pub const VIRTUAL_H: f32 = 626.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewScene {
+    Trio,
+    Cluster,
+    Edges,
+}
+
+impl PreviewScene {
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Trio => Self::Cluster,
+            Self::Cluster => Self::Edges,
+            Self::Edges => Self::Trio,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trio => "Scene: Trio",
+            Self::Cluster => "Scene: Cluster",
+            Self::Edges => "Scene: Edges",
+        }
+    }
+
+    /// Generates `(current_boxes, 16_frame_history)` on a `640x400` synthetic canvas.
+    pub fn sample(self) -> (Vec<crate::core::Box2>, Vec<Vec<crate::core::Box2>>) {
+        use crate::core::Box2;
+        let mk = |x: f32, y: f32, w: f32, h: f32| Box2 {
+            x0: x,
+            y0: y,
+            x1: x + w,
+            y1: y + h,
+        };
+        match self {
+            Self::Trio => {
+                let boxes = vec![
+                    mk(110., 125., 82., 62.),
+                    mk(335., 215., 82., 62.),
+                    mk(480., 100., 82., 62.),
+                ];
+                let history = (1..=16)
+                    .map(|age| {
+                        let n = age as f32;
+                        vec![
+                            mk(110. - n * 4., 125. - n, 82., 62.),
+                            mk(335. + n * 3., 215. - n * 2., 82., 62.),
+                            mk(480. - n * 2., 100. + n, 82., 62.),
+                        ]
+                    })
+                    .collect();
+                (boxes, history)
+            }
+            Self::Cluster => {
+                let boxes = vec![
+                    mk(165., 108., 72., 52.),
+                    mk(224., 136., 76., 54.),
+                    mk(288., 116., 68., 48.),
+                    mk(246., 212., 84., 56.),
+                    mk(352., 196., 74., 52.),
+                ];
+                let history = (1..=16)
+                    .map(|age| {
+                        let n = age as f32;
+                        vec![
+                            mk(165. - n * 2.5, 108. + n * 0.8, 72., 52.),
+                            mk(224. - n * 1.5, 136. - n * 1.4, 76., 54.),
+                            mk(288. + n * 1.2, 116. + n * 1.1, 68., 48.),
+                            mk(246. + n * 2.0, 212. - n * 0.9, 84., 56.),
+                            mk(352. - n * 2.2, 196. - n * 1.6, 74., 52.),
+                        ]
+                    })
+                    .collect();
+                (boxes, history)
+            }
+            Self::Edges => {
+                let boxes = vec![
+                    mk(8., 10., 78., 54.),
+                    mk(552., 12., 78., 54.),
+                    mk(12., 330., 80., 56.),
+                    mk(544., 326., 82., 58.),
+                ];
+                let history = (1..=16)
+                    .map(|age| {
+                        let n = age as f32;
+                        vec![
+                            mk(8. + n * 2., 10. + n * 1.2, 78., 54.),
+                            mk(552. - n * 2., 12. + n * 1.5, 78., 54.),
+                            mk(12. + n * 1.8, 330. - n * 1.2, 80., 56.),
+                            mk(544. - n * 1.6, 326. - n * 1.4, 82., 58.),
+                        ]
+                    })
+                    .collect();
+                (boxes, history)
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareMode {
@@ -1245,5 +1456,64 @@ mod tests {
                 assert!(ri - l >= 1 && b - t >= 1);
             }
         }
+    }
+
+    #[test]
+    fn diff_summary_merge_look_and_preview_scenes_work_cleanly() {
+        let mut current = Preset {
+            label_content: LabelContent::CustomText,
+            custom_text: "CAM_A".into(),
+            text_template: "{index}:{cx}".into(),
+            ..Default::default()
+        };
+        current.settings.threshold = 42.0;
+        current.settings.key = [0.0, 0.5, 1.0, 1.0];
+        current.settings.stabilization.enabled = true;
+        current.settings.export.bake_step = 3;
+
+        let mut incoming = Preset::default();
+        set(&mut incoming, Params::BorderWidth, Value::Number(8.0)).unwrap();
+        set(
+            &mut incoming,
+            Params::TextColor,
+            Value::Color([255, 0, 128]),
+        )
+        .unwrap();
+        set(&mut incoming, Params::TrailsEnabled, Value::Toggle(true)).unwrap();
+        incoming.settings.threshold = 5.0;
+        incoming.settings.key = [1.0, 0.0, 0.0, 1.0];
+        incoming.label_content = LabelContent::Coordinates;
+        incoming.custom_text = "OTHER".into();
+
+        let summary = preset_diff_summary(&current, &incoming);
+        assert!(summary.total >= 6);
+        assert!(summary.detection >= 2);
+        assert!(summary.boxes >= 1);
+        assert!(summary.motion >= 1);
+        assert!(summary.format_compact().contains("Detection:"));
+
+        let merged = merge_appearance_look(&current, &incoming).unwrap();
+        // Detection, Stabilization, Export, LabelContent & raw custom/template text preserved:
+        assert_eq!(merged.settings.threshold, 42.0);
+        assert_eq!(merged.settings.key, [0.0, 0.5, 1.0, 1.0]);
+        assert!(merged.settings.stabilization.enabled);
+        assert_eq!(merged.settings.export.bake_step, 3);
+        assert_eq!(merged.label_content, LabelContent::CustomText);
+        assert_eq!(merged.custom_text, "CAM_A");
+        assert_eq!(merged.text_template, "{index}:{cx}");
+        // Visual look transferred:
+        assert_eq!(get(&merged, Params::BorderWidth), Value::Number(8.0));
+        assert_eq!(get(&merged, Params::TextColor), Value::Color([255, 0, 128]));
+        assert_eq!(get(&merged, Params::TrailsEnabled), Value::Toggle(true));
+
+        let mut scene = PreviewScene::Trio;
+        for expected in [3usize, 5, 4] {
+            let (boxes, hist) = scene.sample();
+            assert_eq!(boxes.len(), expected);
+            assert_eq!(hist.len(), 16);
+            assert!(hist.iter().all(|f| f.len() == expected));
+            scene = scene.cycle();
+        }
+        assert_eq!(scene, PreviewScene::Trio);
     }
 }

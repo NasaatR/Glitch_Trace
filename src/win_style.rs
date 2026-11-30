@@ -2,12 +2,14 @@
 use crate::{
     clipboard,
     controls::{self, Value},
-    core::{self, Box2},
+    core::{self},
     label_cache::LabelCache,
     presets::{LabelContent, Preset},
     style_editor::{
         self as model, ChoiceStyle, CompareMode, Field, HistoryStack, Kind, PresetEntry,
+        PreviewScene,
     },
+    win_snapshot::SnapshotOutcome,
     win_theme::{
         self, ACCENT, ACCENT_BORDER, BG, BUTTON_DISABLED, ButtonKind, EDIT, EM_CANUNDO,
         EM_GETMODIFY, EM_SETMODIFY, EM_SETSEL, ERROR_BG, ERROR_BORDER, ERROR_TEXT, EXTENDED_FILL,
@@ -35,8 +37,9 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetCapture, GetDoubleClickTime, GetFocus, GetKeyState, IsWindowEnabled,
-            ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
-            VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+            ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
+            VK_HOME, VK_LEFT, VK_MENU, VK_OEM_2, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_RETURN, VK_RIGHT,
+            VK_SHIFT, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::*,
     },
@@ -50,6 +53,7 @@ const WM_APP_EDIT_ENTER: u32 = WM_APP + 202;
 const WM_APP_EDIT_STEP: u32 = WM_APP + 203;
 const WM_APP_SPLIT_NUDGE: u32 = WM_APP + 204;
 const WM_APP_TAB_STEP: u32 = WM_APP + 205;
+const WM_APP_CYCLE_BG: u32 = WM_APP + 206;
 
 const ID_APPLY: i32 = 1;
 const ID_CANCEL: i32 = 2;
@@ -69,6 +73,8 @@ const ID_PRESET_COMBO: i32 = 23;
 const ID_PRESET_PREV: i32 = 24;
 const ID_PRESET_NEXT: i32 = 25;
 const ID_MANAGE_PRESETS: i32 = 26;
+const ID_SCENE: i32 = 27;
+const ID_HELP: i32 = 28;
 const ID_BG_BASE: i32 = 50;
 const ID_TAB_BASE: i32 = 100;
 
@@ -107,6 +113,7 @@ struct State {
     active_preset: Option<usize>,
     page: usize,
     backdrop: usize,
+    scene: PreviewScene,
     compare_mode: CompareMode,
     split_ratio: f32,
     split_dragging: bool,
@@ -779,6 +786,14 @@ unsafe fn register_static_tooltips(w: HWND, tip: HWND) {
                 ID_COMPARE,
                 "Cycle preview compare mode: Draft / Split Wipe / Original (\\; [ ] nudges split)",
             ),
+            (
+                ID_SCENE,
+                "Cycle synthetic preview scene: Trio / Cluster (overlap) / Edges (M)",
+            ),
+            (
+                ID_HELP,
+                "Open Style Studio keyboard & mouse shortcuts (? or F1)",
+            ),
         ] {
             let h = GetDlgItem(w, id);
             if !h.is_null() {
@@ -939,6 +954,7 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
 
 fn render_snapshot_bgra(
     src: &Preset,
+    scene: PreviewScene,
     preview_bg: &[[f32; 4]],
     cache: &mut LabelCache,
     pixels: &mut Vec<u8>,
@@ -956,23 +972,8 @@ fn render_snapshot_bgra(
     settings.template = Some(crate::analysis::compile_template(&src.text_template)?);
     settings.custom_label = None;
     settings.dynamic_labels.clear();
-    let b = |x, y| Box2 {
-        x0: x,
-        y0: y,
-        x1: x + 82.,
-        y1: y + 62.,
-    };
-    let boxes = vec![b(110., 125.), b(335., 215.), b(480., 100.)];
-    settings.history = (1..=16)
-        .map(|age| {
-            let n = age as f32;
-            vec![
-                b(110. - n * 4., 125. - n),
-                b(335. + n * 3., 215. - n * 2.),
-                b(480. - n * 2., 100. + n),
-            ]
-        })
-        .collect();
+    let (boxes, history) = scene.sample();
+    settings.history = history;
     let a = crate::analysis::from_regions(boxes, None, [640, 400], &settings, &mut || true)
         .map_err(|e| format!("Preview: {e:?}"))?;
     if settings.text && crate::typography::system_labels(&settings.typography, settings.label_mode)
@@ -1050,11 +1051,23 @@ fn preview(s: &mut State) -> Result<(), String> {
     if s.compare_mode != CompareMode::Draft
         && (s.orig_pixels.is_empty() || s.orig_bg_mode != s.backdrop)
     {
-        render_snapshot_bgra(&s.initial, &s.preview_bg, &mut s.cache, &mut s.orig_pixels)?;
+        render_snapshot_bgra(
+            &s.initial,
+            s.scene,
+            &s.preview_bg,
+            &mut s.cache,
+            &mut s.orig_pixels,
+        )?;
         s.orig_bg_mode = s.backdrop;
     }
     if s.compare_mode != CompareMode::Original || s.draft_pixels.is_empty() {
-        render_snapshot_bgra(&s.draft, &s.preview_bg, &mut s.cache, &mut s.draft_pixels)?;
+        render_snapshot_bgra(
+            &s.draft,
+            s.scene,
+            &s.preview_bg,
+            &mut s.cache,
+            &mut s.draft_pixels,
+        )?;
     }
     compose_display_pixels(s);
     Ok(())
@@ -1233,7 +1246,7 @@ unsafe fn paint(w: HWND, s: &State, dc: HDC) {
         };
         win_theme::draw_text(
             dc,
-            sr(36, 92, 160, 20),
+            sr(36, 92, 126, 20),
             preview_tag,
             tag_col,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -1527,18 +1540,28 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     "BUTTON",
                     title,
                     ID_BG_BASE + i as i32,
-                    [236 + i as i32 * 64, 90, 61, 22],
+                    [168 + i as i32 * 54, 90, 51, 22],
                     WS_TABSTOP | BS_OWNERDRAW as u32,
                 );
                 win_theme::attach_interactive_button(h);
             }
+            let scene_btn = add_static_ctrl(
+                w,
+                s,
+                "BUTTON",
+                s.scene.label(),
+                ID_SCENE,
+                [335, 90, 102, 22],
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            );
+            win_theme::attach_interactive_button(scene_btn);
             let cmp = add_static_ctrl(
                 w,
                 s,
                 "BUTTON",
                 "Compare",
                 ID_COMPARE,
-                [442, 90, 90, 22],
+                [443, 90, 89, 22],
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             );
             win_theme::attach_interactive_button(cmp);
@@ -1567,6 +1590,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 (ID_UNDO, "Undo", [390, 504, 74, 30]),
                 (ID_REDO, "Redo", [470, 504, 74, 30]),
                 (ID_RESET_LOOK, "Reset Look", [560, 552, 122, 34]),
+                (ID_HELP, "? Shortcuts", [690, 552, 106, 34]),
                 (ID_APPLY, "Apply", [864, 552, 92, 34]),
                 (ID_CANCEL, "Cancel", [964, 552, 92, 34]),
             ] {
@@ -1598,6 +1622,10 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
         // Release State before opening modal child pickers/editors so WM_PAINT remains safe.
         if m == WM_COMMAND && (wp >> 16) as u32 == BN_CLICKED {
             let id = (wp & 0xffff) as i32;
+            if id == ID_HELP {
+                let _ = open_shortcuts_modal(w);
+                return 1;
+            }
             if matches!(
                 id,
                 ID_CHOOSE_FONT
@@ -1661,9 +1689,23 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         })
                     }
                     _ => draft.to_json().and_then(|json| {
-                        crate::win_snapshot::open(w, json, None).map(|choice| {
-                            choice
-                                .map(|p| (p, "Applied JSON snapshot to Style Studio draft.".into()))
+                        crate::win_snapshot::open(w, json, Some(&draft), None).and_then(|choice| {
+                            match choice {
+                                Some(SnapshotOutcome::ReplaceAll(p)) => Ok(Some((
+                                    p,
+                                    "Applied JSON snapshot to Style Studio draft.".into(),
+                                ))),
+                                Some(SnapshotOutcome::ApplyLook(p)) => {
+                                    model::merge_appearance_look(&draft, &p).map(|merged| {
+                                        Some((
+                                            merged,
+                                            "Applied visual look from snapshot (Detection & Text preserved)."
+                                                .into(),
+                                        ))
+                                    })
+                                }
+                                None => Ok(None),
+                            }
                         })
                     }),
                 };
@@ -1702,8 +1744,26 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     Err(err) => {
                         opened_modal = true;
                         let fallback_json = draft.to_json().unwrap_or_default();
-                        crate::win_snapshot::open(w, fallback_json, Some((&err, true))).map(|opt| {
-                            opt.map(|p| (p, "Applied JSON snapshot from editor.".to_owned()))
+                        crate::win_snapshot::open(
+                            w,
+                            fallback_json,
+                            Some(&draft),
+                            Some((&err, true)),
+                        )
+                        .and_then(|opt| match opt {
+                            Some(SnapshotOutcome::ReplaceAll(p)) => {
+                                Ok(Some((p, "Applied JSON snapshot from editor.".to_owned())))
+                            }
+                            Some(SnapshotOutcome::ApplyLook(p)) => {
+                                model::merge_appearance_look(&draft, &p).map(|merged| {
+                                    Some((
+                                        merged,
+                                        "Applied visual look from snapshot (Detection & Text preserved)."
+                                            .to_owned(),
+                                    ))
+                                })
+                            }
+                            None => Ok(None),
                         })
                     }
                 };
@@ -1746,18 +1806,26 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         Err(err) => {
                             let msg =
                                 format!("{err} — select and press Ctrl+C or Export .json below.");
-                            let res = crate::win_snapshot::open(w, json, Some((&msg, true)));
+                            let res = crate::win_snapshot::open(w, json, None, Some((&msg, true)));
                             if let Ok(mut s) = cell.try_borrow_mut() {
                                 refresh_presets(w, &mut s, false);
-                                if let Ok(Some(p)) = res {
-                                    apply_new_draft(
-                                        w,
-                                        &mut s,
-                                        p,
-                                        "Applied JSON snapshot from editor.".into(),
-                                        StatusKind::Success,
-                                        false,
-                                    );
+                                if let Ok(Some(outcome)) = res {
+                                    let resolved = match outcome {
+                                        SnapshotOutcome::ReplaceAll(p) => Ok(p),
+                                        SnapshotOutcome::ApplyLook(p) => {
+                                            model::merge_appearance_look(&s.draft, &p)
+                                        }
+                                    };
+                                    if let Ok(p) = resolved {
+                                        apply_new_draft(
+                                            w,
+                                            &mut s,
+                                            p,
+                                            "Applied JSON snapshot from editor.".into(),
+                                            StatusKind::Success,
+                                            false,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -2109,6 +2177,11 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     win_theme::draw_segmented_button(d, &title, active, PANEL);
                     return 1;
                 }
+                if id == ID_SCENE {
+                    let active = s.scene != PreviewScene::Trio;
+                    win_theme::draw_segmented_button(d, s.scene.label(), active, PANEL);
+                    return 1;
+                }
                 if id == ID_COMPARE {
                     let active = s.compare_mode != CompareMode::Draft;
                     let label = compare_button_title(s.compare_mode, s.split_ratio);
@@ -2325,6 +2398,22 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 }
                 1
             }
+            WM_APP_CYCLE_BG => {
+                s.backdrop = (s.backdrop + 1) % 3;
+                for i in 0..3 {
+                    InvalidateRect(GetDlgItem(w, ID_BG_BASE + i), std::ptr::null(), 0);
+                }
+                if let Err(e) = preview(s) {
+                    s.status = e;
+                    s.status_kind = StatusKind::Error;
+                } else {
+                    let name = ["Dark", "Mid", "Checker"][s.backdrop];
+                    s.status = format!("Preview backdrop: {name}.");
+                    s.status_kind = StatusKind::Info;
+                }
+                InvalidateRect(w, std::ptr::null(), 0);
+                1
+            }
             WM_HSCROLL => {
                 if s.sync {
                     return 1;
@@ -2465,6 +2554,33 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                     if let Err(e) = preview(s) {
                         s.status = e;
                         s.status_kind = StatusKind::Error;
+                    }
+                    InvalidateRect(w, std::ptr::null(), 0);
+                    return 1;
+                }
+                if id == ID_SCENE && notify == BN_CLICKED {
+                    s.scene = s.scene.cycle();
+                    s.orig_bg_mode = usize::MAX;
+                    s.orig_pixels.clear();
+                    let label = s.scene.label();
+                    SetDlgItemTextW(w, ID_SCENE, wide(label).as_ptr());
+                    InvalidateRect(GetDlgItem(w, ID_SCENE), std::ptr::null(), 0);
+                    if let Err(e) = preview(s) {
+                        s.status = e;
+                        s.status_kind = StatusKind::Error;
+                    } else {
+                        s.status = match s.scene {
+                            PreviewScene::Trio => "Preview scene: Trio (3 spaced targets).".into(),
+                            PreviewScene::Cluster => {
+                                "Preview scene: Cluster (5 overlapping targets — test Avoid overlap & Arrows)."
+                                    .into()
+                            }
+                            PreviewScene::Edges => {
+                                "Preview scene: Edges (4 border targets — test Keep in frame)."
+                                    .into()
+                            }
+                        };
+                        s.status_kind = StatusKind::Info;
                     }
                     InvalidateRect(w, std::ptr::null(), 0);
                     return 1;
@@ -2788,6 +2904,30 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             PostMessageW(dlg, WM_COMMAND, (ID_TAB_BASE + tab) as usize, 0);
             return true;
         }
+        if !ctrl && !alt && wp == VK_F1 as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_HELP as usize, 0);
+            return true;
+        }
+        if !ctrl && !alt && !in_edit && shift && wp == VK_OEM_2 as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_HELP as usize, 0);
+            return true;
+        }
+        if ctrl && shift && !alt && wp == b'C' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_COPY_JSON as usize, 0);
+            return true;
+        }
+        if ctrl && shift && !alt && wp == b'V' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_PASTE_JSON as usize, 0);
+            return true;
+        }
+        if !ctrl && !alt && !in_edit && wp == b'B' as usize {
+            PostMessageW(dlg, WM_APP_CYCLE_BG, 0, 0);
+            return true;
+        }
+        if !ctrl && !alt && !in_edit && wp == b'M' as usize {
+            PostMessageW(dlg, WM_COMMAND, ID_SCENE as usize, 0);
+            return true;
+        }
         if !ctrl && !alt && !in_edit && wp == VK_OEM_5 as usize {
             PostMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
             return true;
@@ -2798,12 +2938,26 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
             PostMessageW(dlg, WM_APP_SPLIT_NUDGE, 0, flags);
             return true;
         }
-        if !ctrl && !alt && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) && !focus.is_null()
+        if !ctrl
+            && !alt
+            && (wp == VK_LEFT as usize
+                || wp == VK_RIGHT as usize
+                || wp == VK_HOME as usize
+                || wp == VK_END as usize)
+            && !focus.is_null()
         {
-            let delta = if wp == VK_LEFT as usize { -1 } else { 1 };
             let cid = GetDlgCtrlID(focus);
+            let jump_home = wp == VK_HOME as usize;
+            let jump_end = wp == VK_END as usize;
+            let delta = if wp == VK_LEFT as usize { -1 } else { 1 };
             if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&cid) {
-                let next = (cid - ID_TAB_BASE + delta).rem_euclid(6);
+                let next = if jump_home {
+                    0
+                } else if jump_end {
+                    5
+                } else {
+                    (cid - ID_TAB_BASE + delta).rem_euclid(6)
+                };
                 let nid = ID_TAB_BASE + next;
                 let nh = GetDlgItem(dlg, nid);
                 if !nh.is_null() {
@@ -2817,7 +2971,13 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
                     return true;
                 }
             } else if (ID_BG_BASE..ID_BG_BASE + 3).contains(&cid) {
-                let next = (cid - ID_BG_BASE + delta).rem_euclid(3);
+                let next = if jump_home {
+                    0
+                } else if jump_end {
+                    2
+                } else {
+                    (cid - ID_BG_BASE + delta).rem_euclid(3)
+                };
                 let nid = ID_BG_BASE + next;
                 let nh = GetDlgItem(dlg, nid);
                 if !nh.is_null() {
@@ -2838,7 +2998,13 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
                     .take_while(|n| !GetDlgItem(dlg, base + n).is_null())
                     .count() as i32;
                 if count > 0 {
-                    let next_k = (k + delta).rem_euclid(count);
+                    let next_k = if jump_home {
+                        0
+                    } else if jump_end {
+                        count - 1
+                    } else {
+                        (k + delta).rem_euclid(count)
+                    };
                     let nid = base + next_k;
                     let nh = GetDlgItem(dlg, nid);
                     if !nh.is_null() && IsWindowEnabled(nh) != 0 {
@@ -2858,6 +3024,210 @@ unsafe fn handle_modal_key(dlg: HWND, msg: &MSG) -> bool {
     }
 }
 
+struct ShortcutsState {
+    bg_brush: HBRUSH,
+    paint_cache: PaintCache,
+}
+
+impl Drop for ShortcutsState {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.bg_brush.is_null() {
+                DeleteObject(self.bg_brush);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn shortcuts_proc(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        if m == WM_INITDIALOG {
+            SetWindowLongPtrW(w, GWLP_USERDATA, lp);
+            win_theme::apply_dark_chrome(w);
+            let mut r = RECT::default();
+            GetClientRect(w, &mut r);
+            let sx = r.right as f32 / 520.0;
+            let sy = r.bottom as f32 / 360.0;
+            let btn = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide("Close").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                (416.0 * sx) as i32,
+                (316.0 * sy) as i32,
+                (86.0 * sx) as i32,
+                (28.0 * sy) as i32,
+                w,
+                2usize as _,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            );
+            SendMessageW(
+                btn,
+                WM_SETFONT,
+                SendMessageW(w, WM_GETFONT, 0, 0) as usize,
+                1,
+            );
+            win_theme::attach_interactive_button(btn);
+            return 1;
+        }
+        let ptr = GetWindowLongPtrW(w, GWLP_USERDATA) as *mut ShortcutsState;
+        if ptr.is_null() {
+            return 0;
+        }
+        let s = &mut *ptr;
+        match m {
+            WM_CLOSE => {
+                win_theme::end_modal_dialog(w, 0);
+                1
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(w, GWLP_USERDATA, 0);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_CTLCOLORDLG => s.bg_brush as isize,
+            WM_DRAWITEM => {
+                let d = &*(lp as *const DRAWITEMSTRUCT);
+                win_theme::draw_button_item(d, "Close", ButtonKind::Primary);
+                1
+            }
+            WM_COMMAND if (wp & 0xffff) == 2 || (wp & 0xffff) == 1 => {
+                win_theme::end_modal_dialog(w, 0);
+                1
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(w, &mut ps);
+                let mut r = RECT::default();
+                GetClientRect(w, &mut r);
+                let draw = |target_dc: HDC| {
+                    FillRect(target_dc, &r, s.bg_brush);
+                    let (sx, sy) = (r.right as f32 / 520.0, r.bottom as f32 / 360.0);
+                    let sr = |x: i32, y: i32, ww: i32, hh: i32| RECT {
+                        left: (x as f32 * sx) as i32,
+                        top: (y as f32 * sy) as i32,
+                        right: ((x + ww) as f32 * sx) as i32,
+                        bottom: ((y + hh) as f32 * sy) as i32,
+                    };
+                    let font = SendMessageW(w, WM_GETFONT, 0, 0) as HGDIOBJ;
+                    let old = SelectObject(target_dc, font);
+                    win_theme::draw_text(
+                        target_dc,
+                        sr(18, 12, 484, 22),
+                        "GlitchTrace  /  Style Studio Shortcuts",
+                        TEXT_PRIMARY,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    win_theme::rounded_rect(
+                        target_dc,
+                        sr(18, 40, 484, 264),
+                        8,
+                        PANEL,
+                        Some(PANEL_BORDER),
+                    );
+                    let rows = [
+                        ("Dbl / Ctrl+Click slider", "Reset parameter to default"),
+                        ("Wheel / Shift+Wheel", "Coarse / 1-tick fine adjust"),
+                        ("Up / Down in numeric", "Step (Alt 0.1×, Shift 10×)"),
+                        ("Enter in edit box", "Commit & update preview"),
+                        ("Alt+Left / Alt+Right", "Step presets & Text Looks"),
+                        ("\\ · [ / ] · Dbl preview", "Compare / Wipe / Reset 50%"),
+                        ("B · M", "Cycle Backdrop · Sample Scene"),
+                        ("Ctrl+Shift+C / V", "Copy / Paste JSON Snapshot"),
+                        ("Ctrl+Z / Ctrl+Y", "Undo / Redo Studio draft"),
+                        ("Ctrl+1..6 · Ctrl+Tab", "Switch tabs (Home/End on tabs)"),
+                        ("Ctrl+Enter / Ctrl+S", "Apply changes to After Effects"),
+                        ("Esc / ? / F1", "Cancel / Open shortcuts"),
+                    ];
+                    for (i, (key, desc)) in rows.iter().enumerate() {
+                        let y = 50 + i as i32 * 21;
+                        win_theme::draw_text(
+                            target_dc,
+                            sr(30, y, 178, 18),
+                            key,
+                            TEXT_PRIMARY,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                        win_theme::draw_text(
+                            target_dc,
+                            sr(214, y, 276, 18),
+                            desc,
+                            TEXT_SECONDARY,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        );
+                    }
+                    if !old.is_null() {
+                        SelectObject(target_dc, old);
+                    }
+                };
+                if let Some(mem) = s.paint_cache.begin(dc, r.right, r.bottom) {
+                    draw(mem);
+                    s.paint_cache.blit(dc, r.right, r.bottom);
+                } else {
+                    draw(dc);
+                }
+                EndPaint(w, &ps);
+                1
+            }
+            _ => 0,
+        }
+    })) {
+        Ok(v) => v,
+        Err(_) => unsafe {
+            win_theme::end_modal_dialog(w, 0);
+            1
+        },
+    }
+}
+
+fn open_shortcuts_modal(owner: HWND) -> Result<(), String> {
+    let mut b = Vec::<u8>::new();
+    b.extend(0x80c8_08c0u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend(0u16.to_le_bytes());
+    for n in [0u16, 0, 340, 224, 0, 0] {
+        b.extend(n.to_le_bytes());
+    }
+    for v in "GlitchTrace — Shortcuts".encode_utf16().chain(Some(0)) {
+        b.extend(v.to_le_bytes());
+    }
+    b.extend(9u16.to_le_bytes());
+    for v in "Segoe UI".encode_utf16().chain(Some(0)) {
+        b.extend(v.to_le_bytes());
+    }
+    let mut tmpl = vec![0u32; b.len().div_ceil(4)];
+    unsafe {
+        std::ptr::copy_nonoverlapping(b.as_ptr(), tmpl.as_mut_ptr().cast(), b.len());
+    }
+    let mut state = ShortcutsState {
+        bg_brush: unsafe { CreateSolidBrush(color(BG)) },
+        paint_cache: PaintCache::default(),
+    };
+    unsafe {
+        win_theme::run_modal_dialog(
+            &tmpl,
+            owner,
+            Some(shortcuts_proc),
+            &mut state as *mut _ as isize,
+            Some(12),
+            |dlg, msg| {
+                if msg.message == WM_KEYDOWN
+                    && (msg.wParam == VK_ESCAPE as usize
+                        || msg.wParam == VK_RETURN as usize
+                        || msg.wParam == VK_F1 as usize)
+                {
+                    PostMessageW(dlg, WM_COMMAND, 2, 0);
+                    return true;
+                }
+                false
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Could not open shortcuts ({e})"))
+    }
+}
+
 pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, String> {
     initial.validate()?;
     let state = RefCell::new(State {
@@ -2870,6 +3240,7 @@ pub(crate) fn edit(initial: Preset, owner: HWND) -> Result<Option<Preset>, Strin
         active_preset: None,
         page: 0,
         backdrop: 0,
+        scene: PreviewScene::Trio,
         compare_mode: CompareMode::Draft,
         split_ratio: 0.5,
         split_dragging: false,
@@ -2952,6 +3323,7 @@ mod tests {
             active_preset: None,
             page: 0,
             backdrop: 0,
+            scene: PreviewScene::Trio,
             compare_mode: CompareMode::Draft,
             split_ratio: 0.5,
             split_dragging: false,
@@ -3083,6 +3455,18 @@ mod tests {
             assert_eq!(state.borrow().page, 1);
             SendMessageW(dlg, WM_APP_TAB_STEP, 0, 0);
             assert_eq!(state.borrow().page, 0);
+
+            // Scene switcher and backdrop cycling update state & preview pixels cleanly.
+            SendMessageW(dlg, WM_COMMAND, ID_SCENE as usize, 0);
+            assert_eq!(state.borrow().scene, PreviewScene::Cluster);
+            assert_eq!(value_text(dlg, ID_SCENE), "Scene: Cluster");
+            SendMessageW(dlg, WM_COMMAND, ID_SCENE as usize, 0);
+            assert_eq!(state.borrow().scene, PreviewScene::Edges);
+            SendMessageW(dlg, WM_COMMAND, ID_SCENE as usize, 0);
+            assert_eq!(state.borrow().scene, PreviewScene::Trio);
+            SendMessageW(dlg, WM_APP_CYCLE_BG, 0, 0);
+            assert_eq!(state.borrow().backdrop, 1);
+            assert_eq!(state.borrow().preview_bg_mode, 1);
 
             // Accessible control names & numeric GWLP_USERDATA tagging hold on live Win32 HWNDs.
             assert_eq!(

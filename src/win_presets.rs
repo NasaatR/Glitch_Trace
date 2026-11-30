@@ -2,32 +2,46 @@
 use crate::{
     clipboard,
     dialog_template::{
-        self, COPY, DELETE, DUPLICATE, IMPORT, LIST, NAME, RENAME, SAVE, SEARCH, SET_DEFAULT,
-        SNAPSHOT, STATUS, UNDO, UPDATE,
+        self, APPLY_LOOK, COPY, DELETE, DUPLICATE, EXPORT_PACK, IMPORT, IMPORT_PACK, LIST, NAME,
+        RENAME, SAVE, SEARCH, SET_DEFAULT, SNAPSHOT, STATUS, UNDO, UPDATE,
     },
-    preset_library::{self, Editor, FACTORY_NAME, MAX_NAME_UNITS, Store},
+    preset_library::{self, Editor, FACTORY_NAME, Library, MAX_NAME_UNITS, Store},
     presets::{self, Preset},
+    style_editor,
+    win_snapshot::SnapshotOutcome,
     win_theme::{
         self, BG, ButtonKind, EDIT, EM_SETCUEBANNER, ERROR_TEXT, ODT_LISTBOX, SUCCESS_TEXT,
         TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, color, wide,
     },
 };
 use std::{
-    ffi::c_void,
+    ffi::{OsString, c_void},
+    fs,
+    io::Read,
+    os::windows::ffi::OsStringExt,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
 };
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, HDC, SetBkColor, SetTextColor},
     UI::{
-        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT},
+        Controls::{
+            DRAWITEMSTRUCT,
+            Dialogs::{
+                CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
+                OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            },
+            MEASUREITEMSTRUCT,
+        },
         Input::KeyboardAndMouse::{
             GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN,
         },
         WindowsAndMessaging::{
-            BN_CLICKED, BS_OWNERDRAW, GWL_STYLE, GetDlgCtrlID, MSG, PostMessageW, SendMessageW,
-            WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-            WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_KEYDOWN, WM_MEASUREITEM,
+            BN_CLICKED, BS_OWNERDRAW, GWL_STYLE, GetDlgCtrlID, IDNO, IDYES, MB_ICONQUESTION,
+            MB_YESNOCANCEL, MSG, MessageBoxW, PostMessageW, SendMessageW, WM_COMMAND,
+            WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+            WM_DRAWITEM, WM_KEYDOWN, WM_MEASUREITEM,
         },
     },
 };
@@ -96,11 +110,15 @@ struct State {
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
     status_hwnd: H,
+    tooltip: HWND,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            if !self.tooltip.is_null() {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.tooltip);
+            }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
             }
@@ -108,6 +126,52 @@ impl Drop for State {
                 DeleteObject(self.edit_brush);
             }
         }
+    }
+}
+
+unsafe fn choose_pack_path(owner: HWND, save: bool) -> Result<Option<PathBuf>, String> {
+    unsafe {
+        let filter = wide("GlitchTrace Preset Pack (*.json)\0*.json\0All files (*.*)\0*.*\0");
+        let title = wide(if save {
+            "Export GlitchTrace Preset Pack"
+        } else {
+            "Import GlitchTrace Preset Pack"
+        });
+        let ext = wide("json");
+        let mut buf = vec![0u16; 4096];
+        if save {
+            let def = wide("GlitchTrace_PresetPack.json");
+            buf[..def.len()].copy_from_slice(&def);
+        }
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.lpstrDefExt = ext.as_ptr();
+        ofn.Flags = if save {
+            OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        } else {
+            OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        };
+        let ok = if save {
+            GetSaveFileNameW(&mut ofn)
+        } else {
+            GetOpenFileNameW(&mut ofn)
+        };
+        if ok == 0 {
+            let err = CommDlgExtendedError();
+            return if err == 0 {
+                Ok(None)
+            } else {
+                Err(format!("Preset pack dialog failed ({err})"))
+            };
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        Ok(Some(PathBuf::from(OsString::from_wide(&buf[..end]))))
     }
 }
 
@@ -223,9 +287,11 @@ impl State {
                 i32::from(self.editor.can_undo()),
             );
             let has_sel = i32::from(self.selected_row(window).is_some());
-            for control in [COPY, DUPLICATE, SET_DEFAULT, SNAPSHOT, 1] {
+            for control in [COPY, DUPLICATE, SET_DEFAULT, SNAPSHOT, APPLY_LOOK, 1] {
                 EnableWindow(GetDlgItem(window, control as i32), has_sel);
             }
+            let has_saved = i32::from(!self.editor.store.library.presets.is_empty());
+            EnableWindow(GetDlgItem(window, EXPORT_PACK as i32), has_saved);
         }
         if self.visible_rows.is_empty() && !read_text(window, SEARCH, 64).trim().is_empty() {
             text(
@@ -339,9 +405,18 @@ impl State {
                     }
                     Err(err) => {
                         let msg = format!("{err} — text selected; press Ctrl+C or Export.");
-                        if let Some(p) =
-                            crate::win_snapshot::open(window as HWND, json, Some((&msg, true)))?
-                        {
+                        if let Some(outcome) = crate::win_snapshot::open(
+                            window as HWND,
+                            json,
+                            Some(&self.current),
+                            Some((&msg, true)),
+                        )? {
+                            let p = match outcome {
+                                SnapshotOutcome::ReplaceAll(p) => p,
+                                SnapshotOutcome::ApplyLook(p) => {
+                                    style_editor::merge_appearance_look(&self.current, &p)?
+                                }
+                            };
                             let imported_name = self.editor.store.library.next_name("Imported");
                             let id = self.editor.change(|lib| lib.add(&imported_name, p))?;
                             self.status = "Saved edited JSON as a new preset.".into();
@@ -366,9 +441,13 @@ impl State {
                         match crate::win_snapshot::open(
                             window as HWND,
                             fallback,
+                            Some(&self.current),
                             Some((&err, true)),
                         )? {
-                            Some(p) => p,
+                            Some(SnapshotOutcome::ReplaceAll(p)) => p,
+                            Some(SnapshotOutcome::ApplyLook(p)) => {
+                                style_editor::merge_appearance_look(&self.current, &p)?
+                            }
                             None => return Ok(()),
                         }
                     }
@@ -390,7 +469,15 @@ impl State {
             SNAPSHOT => {
                 let p = self.selected(window)?;
                 let json = p.to_json()?;
-                if let Some(edited) = crate::win_snapshot::open(window as HWND, json, None)? {
+                if let Some(outcome) =
+                    crate::win_snapshot::open(window as HWND, json, Some(&self.current), None)?
+                {
+                    let edited = match outcome {
+                        SnapshotOutcome::ReplaceAll(v) => v,
+                        SnapshotOutcome::ApplyLook(v) => {
+                            style_editor::merge_appearance_look(&self.current, &v)?
+                        }
+                    };
                     let chosen = if self
                         .editor
                         .store
@@ -417,6 +504,84 @@ impl State {
                     .and_then(|p| presets::load(&p).ok().flatten());
                 selected
             }
+            EXPORT_PACK => {
+                let query = read_text(window, SEARCH, 64);
+                let filtered_ids: Option<Vec<String>> = if query.trim().is_empty() {
+                    None
+                } else {
+                    Some(
+                        self.visible_rows
+                            .iter()
+                            .filter_map(|r| match &r.kind {
+                                RowKind::User { id } => Some(id.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                    )
+                };
+                let pack = self
+                    .editor
+                    .store
+                    .library
+                    .pack_for_ids(filtered_ids.as_deref())?;
+                let json = pack.to_pack_json()?;
+                if let Some(path) = unsafe { choose_pack_path(window as HWND, true) }? {
+                    presets::write_verified(&path, json.as_bytes()).map_err(|e| e.to_string())?;
+                    self.status = format!(
+                        "Exported {} preset(s) to {}.",
+                        pack.presets.len(),
+                        path.display()
+                    );
+                    self.status_tone = StatusTone::Success;
+                }
+                selected
+            }
+            IMPORT_PACK => {
+                if let Some(path) = unsafe { choose_pack_path(window as HWND, false) }? {
+                    let mut f = fs::File::open(&path).map_err(|e| e.to_string())?;
+                    let mut bytes = Vec::new();
+                    f.by_ref()
+                        .take(1024 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    let pack = Library::from_pack_json(&bytes)?;
+                    let replace = if self.editor.store.library.presets.is_empty() {
+                        false
+                    } else {
+                        let prompt = format!(
+                            "Import {} preset(s) from pack?\n\nYes = Merge with your {} saved presets (skips unchanged, renames conflicts)\nNo = Replace current preset library (Undo restores)\nCancel = Abort",
+                            pack.presets.len(),
+                            self.editor.store.library.presets.len()
+                        );
+                        let choice = unsafe {
+                            MessageBoxW(
+                                window as HWND,
+                                wide(&prompt).as_ptr(),
+                                wide("GlitchTrace — Import Preset Pack").as_ptr(),
+                                MB_YESNOCANCEL | MB_ICONQUESTION,
+                            )
+                        };
+                        if choice == IDYES {
+                            false
+                        } else if choice == IDNO {
+                            true
+                        } else {
+                            return Ok(());
+                        }
+                    };
+                    if replace {
+                        let count = self.editor.change(|lib| lib.replace_pack(pack))?;
+                        self.status = format!(
+                            "Replaced library with {count} pack preset(s) (Undo restores)."
+                        );
+                    } else {
+                        let stats = self.editor.change(|lib| lib.merge_pack(&pack))?;
+                        self.status = stats.summary();
+                    }
+                    self.status_tone = StatusTone::Success;
+                }
+                None
+            }
             _ => return Ok(()),
         };
         self.refresh(window, next.as_deref());
@@ -442,6 +607,9 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 IMPORT as i32,
                 SET_DEFAULT as i32,
                 SNAPSHOT as i32,
+                EXPORT_PACK as i32,
+                IMPORT_PACK as i32,
+                APPLY_LOOK as i32,
             ] {
                 let btn = GetDlgItem(window, id);
                 if !btn.is_null() {
@@ -467,6 +635,40 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             SendDlgItemMessageW(window, NAME, 0x00c5, MAX_NAME_UNITS, 0);
             let state = &mut *(l as *mut State);
             state.status_hwnd = GetDlgItem(window, STATUS);
+            state.tooltip = win_theme::create_tooltip(window as HWND);
+            if !state.tooltip.is_null() {
+                for (id, msg) in [
+                    (
+                        EXPORT_PACK as i32,
+                        "Export saved (or filtered) presets as a portable .json pack",
+                    ),
+                    (
+                        IMPORT_PACK as i32,
+                        "Import a multi-preset .json pack (Merge or Replace, undoable)",
+                    ),
+                    (
+                        APPLY_LOOK as i32,
+                        "Apply visual style only — preserves Detection, Tracking & Text content",
+                    ),
+                    (
+                        SET_DEFAULT as i32,
+                        "Promote selected preset to My Default (MyDefault.json)",
+                    ),
+                    (
+                        SNAPSHOT as i32,
+                        "Open JSON snapshot editor & My Default promoter",
+                    ),
+                    (
+                        1,
+                        "Apply full selected preset to effect (Ctrl+Enter / Ctrl+S)",
+                    ),
+                ] {
+                    let h = GetDlgItem(window, id);
+                    if !h.is_null() {
+                        win_theme::add_tooltip(state.tooltip, h, msg);
+                    }
+                }
+            }
             let init_sel = state.initial_selected.clone();
             state.refresh(window, init_sel.as_deref());
             return 1;
@@ -549,7 +751,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             && id != 2
             && id != LIST as usize
             && id != SEARCH as usize
-            && !(SAVE..=SNAPSHOT).contains(&id)
+            && !(SAVE..=APPLY_LOOK).contains(&id)
         {
             return 0;
         }
@@ -567,9 +769,12 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             state.selection_changed(window);
             return 1;
         }
-        let apply = id == 1 || (id == LIST as usize && notification == 2);
+        let apply = id == 1 || id == APPLY_LOOK || (id == LIST as usize && notification == 2);
         if apply {
-            if id == 1 && GetFocus() == GetDlgItem(window, NAME) {
+            if id == 1
+                && GetFocus() == GetDlgItem(window, NAME)
+                && GetKeyState(VK_CONTROL as i32) >= 0
+            {
                 if let Err(e) = state.action(window, SAVE) {
                     state.status = e;
                     state.status_tone = StatusTone::Error;
@@ -578,10 +783,15 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
                 }
                 return 1;
             }
-            match state.selected(window).and_then(|p| {
+            let res = state.selected(window).and_then(|p| {
                 p.validate()?;
-                Ok(p)
-            }) {
+                if id == APPLY_LOOK {
+                    style_editor::merge_appearance_look(&state.current, &p)
+                } else {
+                    Ok(p)
+                }
+            });
+            match res {
                 Ok(p) => {
                     state.result = Some(p);
                     win_theme::end_modal_dialog(window as HWND, 1);
@@ -595,7 +805,7 @@ unsafe fn process(window: H, message: u32, w: usize, l: isize) -> isize {
             }
             return 1;
         }
-        if (SAVE..=SNAPSHOT).contains(&id) {
+        if (SAVE..=IMPORT_PACK).contains(&id) {
             if let Err(e) = state.action(window, id) {
                 state.status = e;
                 state.status_tone = StatusTone::Error;
@@ -718,6 +928,7 @@ pub(crate) fn manage_with_owner(current: Preset, owner: HWND) -> Result<Option<P
         bg_brush: unsafe { CreateSolidBrush(color(BG)) },
         edit_brush: unsafe { CreateSolidBrush(color(EDIT)) },
         status_hwnd: std::ptr::null_mut(),
+        tooltip: std::ptr::null_mut(),
     };
     let template = dialog_template::presets();
     unsafe {

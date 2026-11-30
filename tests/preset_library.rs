@@ -272,3 +272,85 @@ fn utf8_bom_prefixed_presets_json_loads_cleanly() {
     assert_eq!(reloaded.library.presets[0].name, "BomLook");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn preset_packs_support_filtered_export_bom_merge_rename_replace_and_undo() {
+    let dir = temp();
+    let path = dir.join("Presets.json");
+    let mut editor = Editor::new(Store::open(path.clone(), None).unwrap());
+
+    let mut neon = Preset {
+        custom_text: "NEON".into(),
+        ..Preset::default()
+    };
+    neon.settings.border_width = 6.0;
+    let id_neon = editor.change(|l| l.add("Neon HUD", neon.clone())).unwrap();
+    let mut retro = Preset::default();
+    retro.settings.text_scale = 3.5;
+    editor
+        .change(|l| l.add("Retro CRT", retro.clone()))
+        .unwrap();
+
+    // Filtered export emits only the selected IDs and tolerates UTF-8 BOM on import.
+    let subset = editor
+        .store
+        .library
+        .pack_for_ids(Some(std::slice::from_ref(&id_neon)))
+        .unwrap();
+    assert_eq!(subset.presets.len(), 1);
+    let mut pack_bytes = vec![0xEF, 0xBB, 0xBF];
+    pack_bytes.extend_from_slice(subset.to_pack_json().unwrap().as_bytes());
+    let parsed_pack = Library::from_pack_json(&pack_bytes).unwrap();
+    assert_eq!(parsed_pack.presets[0].name, "Neon HUD");
+
+    // Merge into a store that already has matching + conflicting entries:
+    let mut dest = Editor::new(Store::open(dir.join("Dest.json"), None).unwrap());
+    dest.change(|l| l.add("Neon HUD", neon.clone())).unwrap();
+    let mut diff_retro = Preset::default();
+    diff_retro.settings.text_scale = 1.25;
+    dest.change(|l| l.add("Retro CRT", diff_retro)).unwrap();
+
+    let full_pack_json = editor.store.library.to_pack_json().unwrap();
+    let full_pack = Library::from_pack_json(full_pack_json.as_bytes()).unwrap();
+    let stats = dest.change(|l| l.merge_pack(&full_pack)).unwrap();
+    assert_eq!(stats.skipped_identical, 1);
+    assert_eq!(stats.renamed, 1);
+    assert_eq!(stats.added, 1);
+    assert_eq!(dest.store.library.presets.len(), 3);
+    assert!(
+        dest.store
+            .library
+            .presets
+            .iter()
+            .any(|p| p.name == "Retro CRT (2)")
+    );
+
+    // Undo reverts the entire pack merge cleanly in one step.
+    dest.undo().unwrap();
+    assert_eq!(dest.store.library.presets.len(), 2);
+
+    // Replace pack overwrites library cleanly and can also be undone in one step.
+    let count = dest
+        .change(|l| l.replace_pack(parsed_pack.clone()))
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(dest.store.library.presets.len(), 1);
+    dest.undo().unwrap();
+    assert_eq!(dest.store.library.presets.len(), 2);
+
+    // Capacity boundary: 63 existing + 2-preset pack adds 1 and reports 1 truncated; 64 existing rejects new adds cleanly.
+    let mut near_full = Library::default();
+    for i in 0..MAX_PRESETS - 1 {
+        near_full
+            .add(&format!("Slot {i}"), Preset::default())
+            .unwrap();
+    }
+    let stats = near_full.merge_pack(&full_pack).unwrap();
+    assert_eq!(stats.added, 1);
+    assert_eq!(stats.truncated, 1);
+    assert_eq!(near_full.presets.len(), MAX_PRESETS);
+    // Merging again skips already-identical Neon HUD and rejects Retro CRT at the 64-preset cap.
+    assert!(near_full.merge_pack(&full_pack).is_err());
+
+    fs::remove_dir_all(dir).unwrap();
+}
