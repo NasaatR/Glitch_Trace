@@ -336,6 +336,37 @@ impl State {
         self.selection_changed(window);
     }
 
+    fn sync_after_snapshot(&mut self, saved_preset: bool) -> Result<(), String> {
+        let def_path = presets::default_path().ok();
+        let lib_path = if saved_preset {
+            Some(preset_library::path()?)
+        } else {
+            None
+        };
+        self.sync_after_snapshot_in(saved_preset, def_path.as_deref(), lib_path.as_deref())
+    }
+
+    fn sync_after_snapshot_in(
+        &mut self,
+        saved_preset: bool,
+        default_path: Option<&std::path::Path>,
+        library_path: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        self.my_default = default_path.and_then(|p| presets::load(p).ok().flatten());
+        if saved_preset && let Some(path) = library_path {
+            let store = Store::open(path.to_path_buf(), None)?;
+            self.editor = Editor::new(store);
+        }
+        Ok(())
+    }
+
+    fn resolve_snapshot_outcome(&self, outcome: SnapshotOutcome) -> Result<Preset, String> {
+        match outcome {
+            SnapshotOutcome::ReplaceAll(p) => Ok(p),
+            SnapshotOutcome::ApplyLook(p) => style_editor::merge_appearance_look(&self.current, &p),
+        }
+    }
+
     fn action(&mut self, window: H, command: usize) -> Result<(), String> {
         let selected = self.selected_id(window);
         let title = read_text(window, NAME, MAX_NAME_UNITS);
@@ -405,18 +436,15 @@ impl State {
                     }
                     Err(err) => {
                         let msg = format!("{err} — text selected; press Ctrl+C or Export.");
-                        if let Some(outcome) = crate::win_snapshot::open(
+                        let session = crate::win_snapshot::open(
                             window as HWND,
                             json,
                             Some(&self.current),
                             Some((&msg, true)),
-                        )? {
-                            let p = match outcome {
-                                SnapshotOutcome::ReplaceAll(p) => p,
-                                SnapshotOutcome::ApplyLook(p) => {
-                                    style_editor::merge_appearance_look(&self.current, &p)?
-                                }
-                            };
+                        )?;
+                        self.sync_after_snapshot(session.saved_preset)?;
+                        if let Some(outcome) = session.outcome {
+                            let p = self.resolve_snapshot_outcome(outcome)?;
                             let imported_name = self.editor.store.library.next_name("Imported");
                             let id = self.editor.change(|lib| lib.add(&imported_name, p))?;
                             self.status = "Saved edited JSON as a new preset.".into();
@@ -424,8 +452,13 @@ impl State {
                             self.refresh(window, Some(&id));
                             return Ok(());
                         }
-                        self.status = "Opened JSON fallback.".into();
-                        self.status_tone = StatusTone::Info;
+                        if session.saved_preset {
+                            self.status = "Saved preset from snapshot editor.".into();
+                            self.status_tone = StatusTone::Success;
+                        } else {
+                            self.status = "Opened JSON fallback.".into();
+                            self.status_tone = StatusTone::Info;
+                        }
                     }
                 }
                 selected
@@ -438,17 +471,23 @@ impl State {
                             .selected(window)
                             .unwrap_or_else(|_| self.current.clone())
                             .to_json()?;
-                        match crate::win_snapshot::open(
+                        let session = crate::win_snapshot::open(
                             window as HWND,
                             fallback,
                             Some(&self.current),
                             Some((&err, true)),
-                        )? {
-                            Some(SnapshotOutcome::ReplaceAll(p)) => p,
-                            Some(SnapshotOutcome::ApplyLook(p)) => {
-                                style_editor::merge_appearance_look(&self.current, &p)?
+                        )?;
+                        self.sync_after_snapshot(session.saved_preset)?;
+                        match session.outcome {
+                            Some(outcome) => self.resolve_snapshot_outcome(outcome)?,
+                            None => {
+                                if session.saved_preset {
+                                    self.status = "Saved preset from snapshot editor.".into();
+                                    self.status_tone = StatusTone::Success;
+                                }
+                                self.refresh(window, selected.as_deref());
+                                return Ok(());
                             }
-                            None => return Ok(()),
                         }
                     }
                 };
@@ -469,15 +508,11 @@ impl State {
             SNAPSHOT => {
                 let p = self.selected(window)?;
                 let json = p.to_json()?;
-                if let Some(outcome) =
-                    crate::win_snapshot::open(window as HWND, json, Some(&self.current), None)?
-                {
-                    let edited = match outcome {
-                        SnapshotOutcome::ReplaceAll(v) => v,
-                        SnapshotOutcome::ApplyLook(v) => {
-                            style_editor::merge_appearance_look(&self.current, &v)?
-                        }
-                    };
+                let session =
+                    crate::win_snapshot::open(window as HWND, json, Some(&self.current), None)?;
+                self.sync_after_snapshot(session.saved_preset)?;
+                if let Some(outcome) = session.outcome {
+                    let edited = self.resolve_snapshot_outcome(outcome)?;
                     let chosen = if self
                         .editor
                         .store
@@ -491,17 +526,15 @@ impl State {
                         title
                     };
                     let id = self.editor.change(|library| library.add(&chosen, edited))?;
-                    self.my_default = presets::default_path()
-                        .ok()
-                        .and_then(|p| presets::load(&p).ok().flatten());
                     self.status = format!("Imported \"{chosen}\" from snapshot.");
                     self.status_tone = StatusTone::Success;
                     self.refresh(window, Some(&id));
                     return Ok(());
                 }
-                self.my_default = presets::default_path()
-                    .ok()
-                    .and_then(|p| presets::load(&p).ok().flatten());
+                if session.saved_preset {
+                    self.status = "Saved preset from snapshot editor.".into();
+                    self.status_tone = StatusTone::Success;
+                }
                 selected
             }
             EXPORT_PACK => {
@@ -946,4 +979,69 @@ pub(crate) fn manage_with_owner(current: Preset, owner: HWND) -> Result<Option<P
         return Err(error);
     }
     Ok(state.result.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn sync_after_snapshot_reloads_child_library_and_my_default() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "GlitchTrace-win-presets-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lib_path = dir.join("Presets.json");
+        let def_path = dir.join("MyDefault.json");
+
+        let store = Store::open(lib_path.clone(), None).unwrap();
+        let mut state = State {
+            editor: Editor::new(store),
+            current: Preset::default(),
+            my_default: None,
+            result: None,
+            error: None,
+            status: String::new(),
+            status_tone: StatusTone::Info,
+            initial_selected: None,
+            visible_rows: Vec::new(),
+            syncing: false,
+            bg_brush: std::ptr::null_mut(),
+            edit_brush: std::ptr::null_mut(),
+            status_hwnd: std::ptr::null_mut(),
+            tooltip: std::ptr::null_mut(),
+        };
+
+        // Simulate child Snapshot modal writing Presets.json and MyDefault.json.
+        let mut child_editor = Editor::new(Store::open(lib_path.clone(), None).unwrap());
+        let mut child_preset = Preset::default();
+        child_preset.settings.border_width = 9.0;
+        child_editor
+            .change(|lib| lib.add("Snapshot Child", child_preset.clone()))
+            .unwrap();
+        presets::save(&def_path, &child_preset).unwrap();
+
+        state
+            .sync_after_snapshot_in(true, Some(&def_path), Some(&lib_path))
+            .unwrap();
+        assert_eq!(state.editor.store.library.presets.len(), 1);
+        assert!(state.my_default.is_some());
+        // Parent manager can continue mutating without "Presets changed in another window".
+        state
+            .editor
+            .change(|lib| lib.add("Parent Followup", Preset::default()))
+            .unwrap();
+        assert_eq!(state.editor.store.library.presets.len(), 2);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

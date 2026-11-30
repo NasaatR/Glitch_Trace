@@ -2,7 +2,7 @@
 
 Native After Effects CPU SmartFX plugin (`Effects > Nasaat > GlitchTrace`) that detects color regions and renders HUD bounding boxes, coordinate/template readouts, center markers, motion trails, curved connections, arrows, and full-range After Effects Null animations. Made by Nasaat.
 
-Current source is **v4.7.3** (non-destructive **Apply Look** snapshot merge & categorized diff breakdown, **Clear Default**, portable multi-preset **.json Packs**, Style Studio **Sample Scenes** & **`? Shortcuts`** modal, and unified path-redacted diagnostics + duplicate `.aex` audit on top of `v4.7.2`). Core, Windows native link, PE/PiPL, LoadLibrary, and installer packaging pass; **actual After Effects execution, the prior post-Null crash retest, GPU/MFR, and reference parity remain open** (see [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md)).
+Current source is **v4.7.4** (nested **Settings Snapshot** store/default sync in **Manage Presets**, live preview sync when tab-switching with pending edits, strict `PiPL -> 16000` PE hierarchy checks, and Wave 4 **Apply Look** / **Multi-Preset Packs** / **Sample Scenes** / sanitized diagnostics on top of `v4.7.3`). Core, Windows native link, PE/PiPL, LoadLibrary, and installer packaging pass; **actual After Effects execution, the prior post-Null crash retest, GPU/MFR, and reference parity remain open** (see [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md)).
 
 ---
 
@@ -67,7 +67,7 @@ Exchange looks cleanly across comps, machines, or chats using **allowlisted sche
 
 Targets **Windows 10/11 x64** (`After Effects 25.6 / 26.x`). No Rust, Git, or SDK is needed to install.
 
-1. Close After Effects and run `GlitchTrace_v4.7.3_Setup.exe` (or extract `GlitchTrace_v4.7.3_Portable.zip` and run its setup).
+1. Close After Effects and run `GlitchTrace_v4.7.4_Setup.exe` (or extract `GlitchTrace_v4.7.4_Portable.zip` and copy `GlitchTrace.aex` to `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`).
 2. Setup updates `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`, retires older duplicate GlitchTrace copies, and preserves backups outside Adobe in `%ProgramData%\Nasaat\GlitchTrace\Recovery`.
 3. In AE, apply **Effects > Nasaat > GlitchTrace**, set **Key Color**, toggle **Show Mask** to tune **Threshold**, then disable **Show Mask**.
 4. For bug reports, click **Settings and Diagnostics > Copy Diagnostic Report** (auto-saves a fallback `.txt` if the clipboard is busy and reports AE scripting availability, active store health & duplicate `.aex` checks with redacted user paths) or run `glitchtrace-diagnostics.exe` (saves under `%LOCALAPPDATA%\GlitchTrace\Diagnostics`; zero telemetry or automatic uploads).

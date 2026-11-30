@@ -907,7 +907,7 @@ unsafe fn focus_invalid_edit(w: HWND, eid: i32) {
     }
 }
 
-unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
+unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<bool, String> {
     unsafe {
         let prev = s.draft.clone();
         let mut candidate = s.draft.clone();
@@ -940,7 +940,8 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
             }
             modified_edits.push(b.edit);
         }
-        if !modified_edits.is_empty() {
+        let changed = !modified_edits.is_empty();
+        if changed {
             s.draft = candidate;
             s.history.record(prev, &s.draft);
             sync_preset_match(w, s, false);
@@ -948,7 +949,23 @@ unsafe fn commit_all_edits(w: HWND, s: &mut State) -> Result<(), String> {
                 SendDlgItemMessageW(w, eid, EM_SETMODIFY, 0, 0);
             }
         }
-        Ok(())
+        Ok(changed)
+    }
+}
+
+fn resolve_snapshot_outcome(
+    base: &Preset,
+    outcome: SnapshotOutcome,
+    replace_msg: &str,
+) -> Result<(Preset, String), String> {
+    match outcome {
+        SnapshotOutcome::ReplaceAll(p) => Ok((p, replace_msg.to_owned())),
+        SnapshotOutcome::ApplyLook(p) => model::merge_appearance_look(base, &p).map(|merged| {
+            (
+                merged,
+                "Applied visual look from snapshot (Detection & Text preserved).".to_owned(),
+            )
+        }),
     }
 }
 
@@ -1689,21 +1706,14 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         })
                     }
                     _ => draft.to_json().and_then(|json| {
-                        crate::win_snapshot::open(w, json, Some(&draft), None).and_then(|choice| {
-                            match choice {
-                                Some(SnapshotOutcome::ReplaceAll(p)) => Ok(Some((
-                                    p,
-                                    "Applied JSON snapshot to Style Studio draft.".into(),
-                                ))),
-                                Some(SnapshotOutcome::ApplyLook(p)) => {
-                                    model::merge_appearance_look(&draft, &p).map(|merged| {
-                                        Some((
-                                            merged,
-                                            "Applied visual look from snapshot (Detection & Text preserved)."
-                                                .into(),
-                                        ))
-                                    })
-                                }
+                        crate::win_snapshot::open(w, json, Some(&draft), None).and_then(|session| {
+                            match session.outcome {
+                                Some(outcome) => resolve_snapshot_outcome(
+                                    &draft,
+                                    outcome,
+                                    "Applied JSON snapshot to Style Studio draft.",
+                                )
+                                .map(Some),
                                 None => Ok(None),
                             }
                         })
@@ -1750,19 +1760,13 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             Some(&draft),
                             Some((&err, true)),
                         )
-                        .and_then(|opt| match opt {
-                            Some(SnapshotOutcome::ReplaceAll(p)) => {
-                                Ok(Some((p, "Applied JSON snapshot from editor.".to_owned())))
-                            }
-                            Some(SnapshotOutcome::ApplyLook(p)) => {
-                                model::merge_appearance_look(&draft, &p).map(|merged| {
-                                    Some((
-                                        merged,
-                                        "Applied visual look from snapshot (Detection & Text preserved)."
-                                            .to_owned(),
-                                    ))
-                                })
-                            }
+                        .and_then(|session| match session.outcome {
+                            Some(outcome) => resolve_snapshot_outcome(
+                                &draft,
+                                outcome,
+                                "Applied JSON snapshot from editor.",
+                            )
+                            .map(Some),
                             None => Ok(None),
                         })
                     }
@@ -1788,7 +1792,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
 
             if id == ID_COPY_JSON {
                 let snap = if let Ok(mut s) = cell.try_borrow_mut() {
-                    commit_all_edits(w, &mut s).and_then(|()| s.draft.to_json())
+                    commit_all_edits(w, &mut s).and_then(|_| s.draft.to_json())
                 } else {
                     return 0;
                 };
@@ -1809,23 +1813,22 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                             let res = crate::win_snapshot::open(w, json, None, Some((&msg, true)));
                             if let Ok(mut s) = cell.try_borrow_mut() {
                                 refresh_presets(w, &mut s, false);
-                                if let Ok(Some(outcome)) = res {
-                                    let resolved = match outcome {
-                                        SnapshotOutcome::ReplaceAll(p) => Ok(p),
-                                        SnapshotOutcome::ApplyLook(p) => {
-                                            model::merge_appearance_look(&s.draft, &p)
-                                        }
-                                    };
-                                    if let Ok(p) = resolved {
-                                        apply_new_draft(
-                                            w,
-                                            &mut s,
-                                            p,
-                                            "Applied JSON snapshot from editor.".into(),
-                                            StatusKind::Success,
-                                            false,
-                                        );
-                                    }
+                                if let Ok(session) = res
+                                    && let Some(outcome) = session.outcome
+                                    && let Ok((p, apply_msg)) = resolve_snapshot_outcome(
+                                        &s.draft,
+                                        outcome,
+                                        "Applied JSON snapshot from editor.",
+                                    )
+                                {
+                                    apply_new_draft(
+                                        w,
+                                        &mut s,
+                                        p,
+                                        apply_msg,
+                                        StatusKind::Success,
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -2377,11 +2380,18 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 let next_page =
                     (s.page as isize + delta).rem_euclid(model::PAGES.len() as isize) as usize;
                 if next_page != s.page {
-                    if let Err(e) = commit_all_edits(w, s) {
-                        s.status = e;
-                        s.status_kind = StatusKind::Error;
-                        InvalidateRect(w, std::ptr::null(), 0);
-                        return 1;
+                    let committed = match commit_all_edits(w, s) {
+                        Ok(changed) => changed,
+                        Err(e) => {
+                            s.status = e;
+                            s.status_kind = StatusKind::Error;
+                            InvalidateRect(w, std::ptr::null(), 0);
+                            return 1;
+                        }
+                    };
+                    if committed {
+                        exit_original_compare(w, s);
+                        schedule(w);
                     }
                     let focus = GetFocus();
                     let was_dynamic =
@@ -2535,11 +2545,18 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                 if (ID_TAB_BASE..ID_TAB_BASE + 6).contains(&id) && notify == BN_CLICKED {
                     let next_page = (id - ID_TAB_BASE) as usize;
                     if next_page != s.page {
-                        if let Err(e) = commit_all_edits(w, s) {
-                            s.status = e;
-                            s.status_kind = StatusKind::Error;
-                            InvalidateRect(w, std::ptr::null(), 0);
-                            return 1;
+                        let committed = match commit_all_edits(w, s) {
+                            Ok(changed) => changed,
+                            Err(e) => {
+                                s.status = e;
+                                s.status_kind = StatusKind::Error;
+                                InvalidateRect(w, std::ptr::null(), 0);
+                                return 1;
+                            }
+                        };
+                        if committed {
+                            exit_original_compare(w, s);
+                            schedule(w);
                         }
                         s.page = next_page;
                         build(w, s);
@@ -3450,9 +3467,39 @@ mod tests {
             SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
             assert_eq!(state.borrow().compare_mode, CompareMode::Draft);
 
-            // Ctrl+Tab step cycles cleanly between pages.
+            // Ctrl+Tab step commits pending modified edits, exits Original compare, and cycles pages.
+            SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            SendMessageW(dlg, WM_COMMAND, ID_COMPARE as usize, 0);
+            assert_eq!(state.borrow().compare_mode, CompareMode::Original);
+            let pending_edit_id = state
+                .borrow()
+                .bindings
+                .iter()
+                .find(|b| matches!(b.field.kind, Kind::Number(..)))
+                .unwrap()
+                .edit;
+            let pending_hwnd = GetDlgItem(dlg, pending_edit_id);
+            let target_field = state
+                .borrow()
+                .bindings
+                .iter()
+                .find(|b| b.edit == pending_edit_id)
+                .unwrap()
+                .field;
+            let pending_typed = if target_field.unit().is_empty() {
+                "3.5".to_owned()
+            } else {
+                format!("3.5{}", target_field.unit())
+            };
+            SetDlgItemTextW(dlg, pending_edit_id, wide(&pending_typed).as_ptr());
+            SendMessageW(pending_hwnd, EM_SETMODIFY, 1, 0);
             SendMessageW(dlg, WM_APP_TAB_STEP, 1, 0);
             assert_eq!(state.borrow().page, 1);
+            assert_eq!(state.borrow().compare_mode, CompareMode::Draft);
+            assert_eq!(
+                model::get(&state.borrow().draft, target_field.id),
+                Value::Number(3.5)
+            );
             SendMessageW(dlg, WM_APP_TAB_STEP, 0, 0);
             assert_eq!(state.borrow().page, 0);
 

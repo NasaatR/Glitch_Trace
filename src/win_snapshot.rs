@@ -54,6 +54,12 @@ pub(crate) enum SnapshotOutcome {
     ApplyLook(Preset),
 }
 
+#[derive(Clone)]
+pub(crate) struct SnapshotSession {
+    pub(crate) outcome: Option<SnapshotOutcome>,
+    pub(crate) saved_preset: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatusKind {
     Info,
@@ -67,6 +73,7 @@ struct State {
     baseline: Option<Preset>,
     initial_name: String,
     result: Option<SnapshotOutcome>,
+    saved_preset: bool,
     status: String,
     status_kind: StatusKind,
     bg_brush: HBRUSH,
@@ -625,6 +632,7 @@ unsafe fn proc_inner(w: HWND, m: u32, wp: usize, lp: isize) -> isize {
                         })();
                         match res {
                             Ok(msg) => {
+                                s.saved_preset = true;
                                 s.status = msg;
                                 s.status_kind = StatusKind::Success;
                             }
@@ -775,7 +783,7 @@ pub(crate) fn open(
     initial_json: String,
     current_baseline: Option<&Preset>,
     initial_notice: Option<(&str, bool)>,
-) -> Result<Option<SnapshotOutcome>, String> {
+) -> Result<SnapshotSession, String> {
     let initial_preset = parse_editor_json(&initial_json).ok();
     let baseline = current_baseline.cloned();
     let suggested_name = preset_library::path()
@@ -814,6 +822,7 @@ pub(crate) fn open(
         baseline,
         initial_name: suggested_name,
         result: None,
+        saved_preset: false,
         status,
         status_kind,
         bg_brush: unsafe { CreateSolidBrush(color(BG)) },
@@ -835,5 +844,22 @@ pub(crate) fn open(
         )
         .map_err(|err| format!("Could not open snapshot dialog (Win32 {err})"))?;
     }
-    Ok(state.into_inner().result.take())
+    let mut inner = state.into_inner();
+    Ok(SnapshotSession {
+        outcome: inner.result.take(),
+        saved_preset: inner.saved_preset,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_crlf_and_bom_snapshots_cleanly() {
+        let pretty = Preset::default().to_json().unwrap();
+        let crlf_bom = format!("\u{FEFF}{}", to_crlf(&pretty));
+        let parsed = parse_editor_json(&crlf_bom).unwrap();
+        assert_eq!(parsed.to_json().unwrap(), pretty);
+    }
 }

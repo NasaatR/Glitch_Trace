@@ -1,4 +1,12 @@
-# GlitchTrace v4.7.3
+# GlitchTrace v4.7.4
+
+- **Nested Snapshot & Tab-Switch Edge Fixes (`src/win_presets.rs`, `src/win_snapshot.rs`, `src/win_style.rs`):** Synchronized **Manage Presets** (`Editor`/`Store` + `MyDefault` badges) when saving presets or changing `MyDefault.json` inside nested **Settings Snapshot** dialogs so subsequent preset edits never hit stale optimistic-lock errors; updated `Ctrl+Tab` / tab switches after unblurred inline numeric edits to schedule a fresh preview and exit `Original` compare mode automatically.
+- **Strict PE `PiPL -> 16000` Hierarchy Verification & Docs (`tools/verify_pe.py`, `README.md`):** Enforced exact `PiPL -> 16000` Windows PE resource ordering (rejecting inverted `16000 -> PiPL` layouts) in `tools/verify_pe.py`, and clarified manual `GlitchTrace_v4.7.4_Portable.zip` extraction vs `GlitchTrace_v4.7.4_Setup.exe` in `README.md`.
+- **Compatibility:** Preserved all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId`. Previously issued `v4.6`–`v4.7.3` artifacts remain immutable.
+
+Close AE and run `GlitchTrace_v4.7.4_Setup.exe` over the previous version. Actual Windows/AE execution and the reported post-create crash retest remain open; GPU/MFR/reference acceptance remain staged. Made by Nasaat.
+
+## Previous v4.7.3
 
 - **Non-Destructive Snapshot Merge, Live Categorized Diff & Default Clearing (`src/style_editor.rs`, `src/win_snapshot.rs`, `src/win_style.rs`, `src/win_presets.rs`):** Added categorized live diff reporting (`Text`, `Plate`, `Boxes`, `Markers`, `Lines`, `Motion`, `Detection`, `Tracking`) in **Settings Snapshot**, added **Apply Look** (`merge_appearance_look`) to transfer visual styling across tabs while preserving Detection, Stabilization, Tracking/Export, and active Custom/Template text, and added **Clear Default** (`MyDefault.json`) alongside **Set Default** / **Load Default** with live file-presence states.
 - **Portable Multi-Preset Packs (`src/preset_library.rs`, `src/dialog_template.rs`, `src/win_presets.rs`):** Added **Export Pack…** (exports all or search-filtered saved presets as schema-1 `.json` packs via verified atomic writes), **Import Pack…** (supports UTF-8 BOMs, Merge with identical-skip & collision renaming vs Replace, and 1-click **Undo**), and **Apply Look** directly inside **Manage Presets**.

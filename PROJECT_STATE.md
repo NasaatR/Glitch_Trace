@@ -1,5 +1,21 @@
 # GlitchTrace project state
 
+## v4.7.4 Wave 5 (Final Polish, Zero-Warning Lint/Build & Release Lock) — 2026-11-30 (Antigravity)
+
+Compatible Wave 5 final polish, edge-bug fixes, strict PE resource hierarchy lock, and documentation sync building cleanly on `v4.7.3` (`9ad2c86`, CI run `46345626387`).
+Version advances cleanly to `4.7.4` (`v4.7.4`, package prefix `GlitchTrace_v4.7.4`, Windows `4.7.4.0`, PiPL `4.7.4 Release build 0`); all previously issued `v4.6`, `v4.6.1`, `v4.6.2`, `v4.7`, `v4.7.1`, `v4.7.2`, and `v4.7.3` artifacts remain immutable. All 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId` remain unchanged.
+
+### Wave 5 upgrades
+- **Nested Snapshot & Tab-Switch Edge Fixes (`src/win_presets.rs`, `src/win_snapshot.rs`, `src/win_style.rs`):**
+  returned `SnapshotSession { outcome, saved_preset }` from `win_snapshot::open` and added `sync_after_snapshot` / `sync_after_snapshot_in` in **Manage Presets** (`src/win_presets.rs`) so presets saved or `MyDefault.json` updates inside nested **Settings Snapshot** dialogs reload `Editor`/`Store` cleanly without triggering stale optimistic-concurrency errors; changed `commit_all_edits` in `src/win_style.rs` to return `Result<bool, String>` so `Ctrl+Tab` (`WM_APP_TAB_STEP`) and tab clicks (`ID_TAB_BASE`) automatically exit `Original` compare mode and schedule a live preview update when committing unblurred modified edits; extracted shared `resolve_snapshot_outcome` helpers.
+- **Strict PE `PiPL -> 16000` Hierarchy Check & Docs (`tools/verify_pe.py`, `README.md`, `docs/RELEASE_NOTES.md`, `docs/INSTALL-NOTICE.txt`):**
+  tightened `tools/verify_pe.py` to strictly require `PiPL -> 16000` PE resource ordering (rejecting inverted `16000 -> PiPL` layouts) and updated `README.md` to accurately distinguish `GlitchTrace_v4.7.4_Setup.exe` from manual `GlitchTrace_v4.7.4_Portable.zip` extraction.
+
+### Checks & open host gates
+- Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **159 Rust tests** (27 unit + 132 integration across 23 non-empty suites, adding `parses_crlf_and_bom_snapshots_cleanly`, `sync_after_snapshot_reloads_child_library_and_my_default`, and `WM_APP_TAB_STEP` commit-and-exit-`Original` HWND assertions), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, 20 generated-JSX Node contracts (`docs/validation/v4.7.4-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.4-es3.json`), release DLL link (`glitchtrace.dll` 3,366,721 bytes, SHA-256 `f4f361c8d595c2d997077b732899a2c651da20b6a33a8ac0cf7537670768c5a9`; `glitchtrace-diagnostics.exe` 1,838,554 bytes, SHA-256 `487dfff1b4ad369aa8e65544f0ea1e0b5b5309e448d7b245eb0c64cc05cceba9`), `tools/verify_pe.py --version 4.7.4` (`PIPL -> 16000 -> 1033`), and `tools/check_windows_load.py` passed.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.4` sync: pending push of `v4.7.4`.
+- Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
+
 ## v4.7.3 Wave 4 (Snapshot Merge, Preset Packs, Scenes & Sanitized Diagnostics) — 2026-11-30 (Antigravity)
 
 Compatible Wave 4 power-workflow, snapshot merge/diff, diagnostics hardening, and documentation upgrade building cleanly on `v4.7.2` (`7ce3742`, CI run `46328640615`).

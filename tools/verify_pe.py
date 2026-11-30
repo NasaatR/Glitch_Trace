@@ -47,8 +47,15 @@ def verify(path, expected_version=None):
                 rva, size = struct.unpack_from('<II', b, base+child)
                 payloads.append((path+[name], b[off(rva):off(rva)+size]))
     walk(0, [])
-    pipl = [data for path, data in payloads if 'PiPL' in path or 'PIPL' in path]
-    assert pipl, 'Missing PiPL resource'
+    pipl = [
+        data
+        for path, data in payloads
+        if len(path) >= 2
+        and isinstance(path[0], str)
+        and path[0].upper() == 'PIPL'
+        and path[1] == 16000
+    ]
+    assert pipl, 'Missing PiPL -> 16000 resource hierarchy'
     assert any(b'Nasaat GlitchTrace' in p for p in pipl), 'Wrong match name'
     assert any(b'GlitchTrace' in p for p in pipl), 'Wrong effect name'
     if expected_version:
