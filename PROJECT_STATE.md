@@ -13,7 +13,12 @@ Version advances cleanly to `4.7.5` (`v4.7.5`, package prefix `GlitchTrace_v4.7.
 
 ### Checks & open host gates
 - Local Windows x64 (`1.99.1-x86_64-pc-windows-gnu` + WinLibs MinGW-w64): **159 Rust tests** (27 unit + 132 integration across 23 non-empty suites), `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, `tools/release_version.py --check`, `tools/check_parameter_compat.py`, 3 `tests/test_handoff_pack.py` checks, `cargo run --example render_fixture -- target/preview.ppm`, 20 generated-JSX Node contracts (`docs/validation/v4.7.5-jsx-contract.json`), Acorn 8.15.0 ES3 validation (`docs/validation/v4.7.5-es3.json`), release DLL link (`glitchtrace.dll` 3,366,661 bytes, SHA-256 `75779dbcf1ddd0426bf8eb85d29e8e6b2290d1d37e963bce4f294e2ba4123127`; `glitchtrace-diagnostics.exe` 1,838,631 bytes, SHA-256 `5f524a02ba9d45877c8800374d1029faff56b371c7acbef3ef7197aed57e12e3`), `tools/verify_pe.py --version 4.7.5`, and `tools/check_windows_load.py` passed.
-- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.5` sync: pending push of `v4.7.5`.
+- Remote Windows CI validation (`windows-2025` MSVC + Inno Setup 6) & `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.5` sync: passed (`46349231279` on commit `dce4a9ef3650ad50734d1e9635408753f3072b06`, 3m41s, `https://github.com/NasaatR/Glitch_Trace/actions/runs/46349231279`).
+- Synced & locally re-verified `D:\YandexDisk\GitHub\Glitch_Trace\v4.7.5`:
+  - `GlitchTrace_v4.7.5_Setup.exe`: SHA-256 `398c3c4efd3bdcf9ed46478e08b9bae5381a5e43e630219334993ec5aaa2e2ce` (2,866,181 bytes)
+  - `GlitchTrace_v4.7.5_Portable.zip`: SHA-256 `14ba9add54053006dd0d8c66313e478a662e668d6aa38a3ba5d354ea8b16b1f0` (1,445,780 bytes)
+  - MSVC `GlitchTrace.aex`: SHA-256 `3764bae7fbeca89d780250a011f02af2090e8774c50c7fd5968c6d606b07af29` (1,614,848 bytes; local `verify_pe.py --version 4.7.5` and `check_windows_load.py` passed)
+  - `glitchtrace-diagnostics.exe`: SHA-256 `725c090e43e35adb83cad013202b54b882fdf5d067a009a357f832fc0d35738e` (601,088 bytes)
 - Actual After Effects execution, nine-Null crash retest, GPU/MFR, and reference parity remain OPEN.
 
 ## v4.7.4 Wave 5 (Final Polish, Zero-Warning Lint/Build & Release Lock) — 2026-11-30 (Antigravity)
