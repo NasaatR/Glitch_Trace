@@ -361,3 +361,55 @@ fn large_hollow_box_border_with_gaps_matches_exact_edge_predicate() {
         }
     }
 }
+
+#[test]
+fn nonfinite_and_extreme_float_pixels_do_not_poison_blur_or_opaque_overlays() {
+    let (w, h) = (15, 15);
+    let mut p = vec![[0., 1., 0., 1.]; w * h];
+    // Inject NaN, +/-Inf, extreme HDR overflow, and subnormal-alpha division hazards.
+    p[0] = [f32::NAN, 1., 0., 1.];
+    p[1] = [f32::INFINITY, f32::NEG_INFINITY, 0., 1.];
+    p[2] = [1e25, -1e25, 1e25, 1.];
+    p[3] = [1., 1., 0., f32::MIN_POSITIVE * 0.5];
+
+    // Both unblurred and blurred masks must remain healthy for clean neighboring pixels.
+    for blur in [0., 2.] {
+        let s = Settings {
+            threshold: 20.,
+            blur,
+            ..plain()
+        };
+        let m = mask(&p, w, h, &s, &mut || true).unwrap();
+        // Clean interior green block far from top-left anomalies must still match.
+        assert_eq!(
+            m[10 * w + 10],
+            1,
+            "blur={blur}: NaN/Inf in corner must not poison clean pixels"
+        );
+        // Directly corrupted NaN/Inf/extreme pixels must not falsely match key color.
+        if blur == 0. {
+            assert_eq!(m[0], 0);
+            assert_eq!(m[1], 0);
+            assert_eq!(m[2], 0);
+        }
+    }
+
+    // Opaque overlay (fill_opacity = 1.0) over NaN/Inf background must replace with finite color.
+    let mut q = vec![[0., 1., 0., 1.]; 8 * 8];
+    q[3 * 8 + 3] = [f32::INFINITY, f32::NAN, f32::NEG_INFINITY, 1.];
+    let s = Settings {
+        boxes: true,
+        border_width: 0.,
+        fill: [1., 0.25, 0.5, 1.],
+        fill_opacity: 1.,
+        ..plain()
+    };
+    let out = render(&q, 8, 8, &s, || true).unwrap();
+    assert_eq!(out.boxes.len(), 1);
+    let covered = out.pixels[3 * 8 + 3];
+    assert!(
+        covered.iter().all(|c| c.is_finite()),
+        "opaque overlay over Inf/NaN produced non-finite pixel: {covered:?}"
+    );
+    assert_eq!(covered, [1., 0.25, 0.5, 1.]);
+}

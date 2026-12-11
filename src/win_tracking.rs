@@ -484,9 +484,15 @@ fn copy_pixels(
     if l >= right || top >= bottom {
         return Ok(());
     }
-    if w.data.is_null() || (w.rowbytes as i64).unsigned_abs() < width as u64 * size {
-        return Err("Invalid upstream frame stride/data".into());
-    }
+    let layout = crate::frame::checked_world_layout(
+        w.width,
+        w.height,
+        w.rowbytes as isize,
+        size as usize,
+        w.data.is_null(),
+    )
+    .ok_or("Invalid upstream frame stride/data")?;
+    let stride = layout.stride;
     match kind {
         aegp::WorldType::U8 => {
             const INV_255: f32 = 1.0 / 255.0;
@@ -494,7 +500,9 @@ fn copy_pixels(
                 if y % 32 == 0 && !keep() {
                     return Err("Cancelled".into());
                 }
-                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let offset = crate::frame::row_byte_offset(y, stride)
+                    .ok_or("Invalid upstream frame stride/data")?;
+                let row = unsafe { w.data.cast::<u8>().offset(offset) };
                 let dst = &mut pixels[y * width + l..y * width + right];
                 for (i, out) in dst.iter_mut().enumerate() {
                     let p = unsafe {
@@ -515,7 +523,9 @@ fn copy_pixels(
                 if y % 32 == 0 && !keep() {
                     return Err("Cancelled".into());
                 }
-                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let offset = crate::frame::row_byte_offset(y, stride)
+                    .ok_or("Invalid upstream frame stride/data")?;
+                let row = unsafe { w.data.cast::<u8>().offset(offset) };
                 let dst = &mut pixels[y * width + l..y * width + right];
                 for (i, out) in dst.iter_mut().enumerate() {
                     let p = unsafe {
@@ -535,7 +545,9 @@ fn copy_pixels(
                 if y % 32 == 0 && !keep() {
                     return Err("Cancelled".into());
                 }
-                let row = unsafe { w.data.cast::<u8>().offset(y as isize * w.rowbytes as isize) };
+                let offset = crate::frame::row_byte_offset(y, stride)
+                    .ok_or("Invalid upstream frame stride/data")?;
+                let row = unsafe { w.data.cast::<u8>().offset(offset) };
                 let dst = &mut pixels[y * width + l..y * width + right];
                 for (i, out) in dst.iter_mut().enumerate() {
                     let p = unsafe {
