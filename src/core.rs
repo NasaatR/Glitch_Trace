@@ -362,7 +362,7 @@ pub fn mask(
             }
             for (p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
                 let a = p[3];
-                if a > 0. {
+                if a > 0. && a.is_finite() {
                     let (r, g, b) = if a == 1. {
                         (p[0], p[1], p[2])
                     } else {
@@ -388,20 +388,36 @@ pub fn mask(
             // AE supplies premultiplied RGB; the key is an unassociated color.
             // Compare color independently of opacity, without changing the source.
             // Hidden RGB at zero alpha must not affect neighboring blurred pixels.
+            // Non-finite 32fpc inputs (NaN/Inf/subnormal-alpha overflow) map to a
+            // finite non-matching ceiling so they cannot poison the Gaussian blur.
             let a = p[3];
-            let (r, g, b) = if a > 0. {
-                if a == 1. {
+            *dst = if a > 0. && a.is_finite() {
+                let (r, g, b) = if a == 1. {
                     (p[0], p[1], p[2])
                 } else {
                     (p[0] / a, p[1] / a, p[2] / a)
+                };
+                if r.is_finite() && g.is_finite() && b.is_finite() {
+                    let dr = r - k0;
+                    let dg = g - k1;
+                    let db = b - k2;
+                    let dist = (dr * dr + dg * dg + db * db).sqrt();
+                    if dist.is_finite() {
+                        dist.min(1.0e6)
+                    } else {
+                        2.0
+                    }
+                } else {
+                    2.0
                 }
+            } else if !a.is_finite() {
+                2.0
             } else {
-                (0., 0., 0.)
+                let dr = -k0;
+                let dg = -k1;
+                let db = -k2;
+                (dr * dr + dg * dg + db * db).sqrt()
             };
-            let dr = r - k0;
-            let dg = g - k1;
-            let db = b - k2;
-            *dst = (dr * dr + dg * dg + db * db).sqrt();
         }
     }
     // Separable Gaussian is equivalent to the square 2D kernel, with clamped edges.
@@ -453,7 +469,7 @@ pub fn mask(
     out.extend(
         d.iter()
             .zip(input)
-            .map(|(v, p)| u8::from(*v <= cutoff && p[3] > 0.)),
+            .map(|(v, p)| u8::from(*v <= cutoff && p[3] > 0. && p[3].is_finite())),
     );
     Ok(out)
 }
@@ -697,10 +713,19 @@ impl Coverage {
                 }
                 let a = (cov * ca * opacity).clamp(0., 1.);
                 let inv = 1. - a;
-                p[0] = cr * a + p[0] * inv;
-                p[1] = cg * a + p[1] * inv;
-                p[2] = cb * a + p[2] * inv;
-                p[3] = a + p[3] * inv;
+                if inv <= 0. {
+                    // Opaque coverage replaces non-finite 32fpc source pixels cleanly
+                    // instead of producing Inf * 0.0 = NaN.
+                    p[0] = cr;
+                    p[1] = cg;
+                    p[2] = cb;
+                    p[3] = 1.;
+                } else {
+                    p[0] = cr * a + p[0] * inv;
+                    p[1] = cg * a + p[1] * inv;
+                    p[2] = cb * a + p[2] * inv;
+                    p[3] = a + p[3] * inv;
+                }
             }
         }
     }

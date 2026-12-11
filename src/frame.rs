@@ -90,13 +90,79 @@ pub fn overlap_rect(
     })
 }
 
-/// Always check in after processing. Cleanup must never replace a render error.
+/// Validated native EffectWorld dimensions and signed row stride.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldLayout {
+    pub width: usize,
+    pub height: usize,
+    pub stride: isize,
+}
+
+/// Validate signed C dimensions and byte stride before raw pointer arithmetic.
+/// Rejects negative dimensions, null data pointers on non-empty worlds,
+/// undersized strides, and row offsets that could overflow `isize`.
+pub fn checked_world_layout(
+    raw_width: i32,
+    raw_height: i32,
+    stride: isize,
+    bpp: usize,
+    data_is_null: bool,
+) -> Option<WorldLayout> {
+    if raw_width < 0 || raw_height < 0 || bpp == 0 {
+        return None;
+    }
+    let width = raw_width as usize;
+    let height = raw_height as usize;
+    if width == 0 || height == 0 {
+        return Some(WorldLayout {
+            width: 0,
+            height: 0,
+            stride: 0,
+        });
+    }
+    if data_is_null || stride == 0 {
+        return None;
+    }
+    let row_min = width.checked_mul(bpp)?;
+    let abs_stride = stride.unsigned_abs();
+    if abs_stride < row_min {
+        return None;
+    }
+    let total_bytes = height.checked_mul(abs_stride)?;
+    if total_bytes > isize::MAX as usize {
+        return None;
+    }
+    let last_row = isize::try_from(height - 1).ok()?;
+    last_row.checked_mul(stride)?;
+    Some(WorldLayout {
+        width,
+        height,
+        stride,
+    })
+}
+
+/// Checked signed byte offset for row `y` with `stride`.
+pub fn row_byte_offset(y: usize, stride: isize) -> Option<isize> {
+    isize::try_from(y).ok()?.checked_mul(stride)
+}
+
+/// Always check in after processing, including across panics during unwinding.
+/// Cleanup must never replace a primary render error.
 pub fn with_checkin<T, E>(
     process: impl FnOnce() -> Result<T, E>,
     checkin: impl FnOnce() -> Result<(), E>,
 ) -> Result<T, E> {
+    struct Guard<F: FnOnce() -> Result<(), E>, E>(Option<F>);
+    impl<F: FnOnce() -> Result<(), E>, E> Drop for Guard<F, E> {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                let _ = f();
+            }
+        }
+    }
+    let mut guard = Guard(Some(checkin));
     let result = process();
-    let cleanup = checkin();
+    let cleanup = guard.0.take().map_or(Ok(()), |f| f());
     match result {
         Err(error) => Err(error),
         Ok(value) => cleanup.map(|()| value),

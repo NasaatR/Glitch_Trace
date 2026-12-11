@@ -1,7 +1,9 @@
 //! AE adapter: stable parameter names/IDs, row-stride-aware pixels, no scene edits.
 #![allow(clippy::drop_non_drop, clippy::question_mark)]
 use crate::core::{self, Settings};
-use crate::frame::{overlap_rect, with_checkin};
+use crate::frame::{
+    WorldLayout, checked_world_layout, overlap_rect, row_byte_offset, with_checkin,
+};
 use crate::{
     clipboard::{copy_report, read_text},
     controls::{self, Value},
@@ -402,9 +404,12 @@ fn settings_values(p: &ae::Parameters<Params>) -> Result<Settings, ae::Error> {
     })
 }
 fn snapshot(p: &ae::Parameters<Params>) -> Result<Preset, ae::Error> {
+    let mode = p.get(Params::LabelMode)?.as_popup()?.value();
+    if mode < 1 {
+        return Err(ae::Error::InvalidParms);
+    }
     let label_content =
-        LabelContent::from_index((p.get(Params::LabelMode)?.as_popup()?.value() - 1) as usize)
-            .ok_or(ae::Error::InvalidParms)?;
+        LabelContent::from_index((mode - 1) as usize).ok_or(ae::Error::InvalidParms)?;
     Ok(Preset {
         settings: settings_values(p)?,
         label_content,
@@ -657,6 +662,38 @@ fn pre_render(
     Ok(())
 }
 
+fn world_layout(world: &ae::Layer, bpp: usize) -> Result<WorldLayout, ae::Error> {
+    let raw = unsafe { &*world.as_ptr() };
+    checked_world_layout(
+        raw.width,
+        raw.height,
+        raw.rowbytes as isize,
+        bpp,
+        raw.data.is_null(),
+    )
+    .ok_or(ae::Error::BadCallbackParameter)
+}
+
+fn layer_rect(layer: &ae::Layer) -> Result<ae::Rect, ae::Error> {
+    let raw = unsafe { &*layer.as_ptr() };
+    if raw.width < 0 || raw.height < 0 {
+        return Err(ae::Error::BadCallbackParameter);
+    }
+    let origin = layer.origin();
+    Ok(ae::Rect {
+        left: origin.h,
+        top: origin.v,
+        right: origin
+            .h
+            .checked_add(raw.width)
+            .ok_or(ae::Error::InvalidParms)?,
+        bottom: origin
+            .v
+            .checked_add(raw.height)
+            .ok_or(ae::Error::InvalidParms)?,
+    })
+}
+
 fn read_pixels(
     i: ae::InData,
     canvas: ae::Rect,
@@ -684,14 +721,10 @@ fn read_pixels(
     pixels.resize(count, [0.; 4]);
     let origin = [canvas.left, canvas.top];
     if let Some(world) = input {
-        let ww = world.width();
-        let wh = world.height();
+        let layout = world_layout(world, bpp)?;
+        let (ww, wh, stride) = (layout.width, layout.height, layout.stride);
         if ww > 0 && wh > 0 {
             let data = unsafe { world.data_ptr() };
-            let stride = world.row_bytes();
-            if data.is_null() || stride.unsigned_abs() < ww.saturating_mul(bpp) {
-                return Err(ae::Error::BadCallbackParameter);
-            }
             let input_origin = if smart {
                 [world.origin().h, world.origin().v]
             } else {
@@ -702,7 +735,9 @@ fn read_pixels(
                     if dy % 16 == 0 {
                         i.interact().abort()?;
                     }
-                    let src_row = unsafe { data.offset((ov.world_y + dy) as isize * stride) };
+                    let row_offset = row_byte_offset(ov.world_y + dy, stride)
+                        .ok_or(ae::Error::BadCallbackParameter)?;
+                    let src_row = unsafe { data.offset(row_offset) };
                     let dst_start = (ov.canvas_y + dy) * w + ov.canvas_x;
                     let dst_row = &mut pixels[dst_start..dst_start + ov.width];
                     match depth {
@@ -816,13 +851,7 @@ fn legacy_history(
                     i.as_ptr(),
                     None,
                 );
-                let origin = layer.origin();
-                let previous = ae::Rect {
-                    left: origin.h,
-                    top: origin.v,
-                    right: origin.h + layer.width() as i32,
-                    bottom: origin.v + layer.height() as i32,
-                };
+                let previous = layer_rect(&layer)?;
                 history_boxes(i, s, previous, current, Some(&layer), true)
             },
             || i.interact().checkin_param(&param),
@@ -911,7 +940,7 @@ fn sample_export(
         let (canvas,detected)=with_checkin(||{
             if unsafe{param.u.ld.data}.is_null(){return Err(ae::Error::InvalidParms);}
             let layer=ae::Layer::from_raw(unsafe{&param.u.ld as *const _ as *mut _},i.as_ptr(),None);
-            let origin=layer.origin();let canvas=ae::Rect{left:origin.h,top:origin.v,right:origin.h.checked_add(layer.width() as i32).ok_or(ae::Error::InvalidParms)?,bottom:origin.v.checked_add(layer.height() as i32).ok_or(ae::Error::InvalidParms)?};
+            let canvas=layer_rect(&layer)?;
             s.origin=[canvas.left as f32,canvas.top as f32];
             Ok((canvas,history_boxes(i,&s,canvas,canvas,Some(&layer),true)?))
         },||i.interact().checkin_param(&param))?;
@@ -1025,19 +1054,15 @@ fn render_worlds(
             .map_err(|e| convert(e, abort_error))?,
         )
     };
-    let ow = output.width();
-    let oh = output.height();
     let bpp = match depth {
         32 => 16usize,
         16 => 8,
         _ => 4,
     };
+    let out_layout = world_layout(output, bpp)?;
+    let (ow, oh, out_stride) = (out_layout.width, out_layout.height, out_layout.stride);
     if ow > 0 && oh > 0 {
         let out_data = unsafe { output.data_ptr_mut() };
-        let out_stride = output.row_bytes();
-        if out_data.is_null() || out_stride.unsigned_abs() < ow.saturating_mul(bpp) {
-            return Err(ae::Error::BadCallbackParameter);
-        }
         let output_origin = if smart {
             [output.origin().h, output.origin().v]
         } else {
@@ -1050,7 +1075,9 @@ fn render_worlds(
             if y % 16 == 0 {
                 i.interact().abort()?;
             }
-            let dst_row = unsafe { out_data.offset(y as isize * out_stride) };
+            let row_offset =
+                row_byte_offset(y, out_stride).ok_or(ae::Error::BadCallbackParameter)?;
+            let dst_row = unsafe { out_data.offset(row_offset) };
             let Some(ov) = ov.filter(|ov| y >= ov.world_y && y < ov.world_y + ov.height) else {
                 unsafe { std::ptr::write_bytes(dst_row, 0, ow * bpp) };
                 continue;
@@ -1576,10 +1603,16 @@ impl AdobePluginGlobal for Plugin {
                 let started=Instant::now();
                 let result = (|| {
                     let mut s = settings(p, in_data, &self.labels)?;
-                    if in_layer.width() != out_layer.width() || in_layer.height() != out_layer.height() {
+                    let raw_in = unsafe { &*in_layer.as_ptr() };
+                    let raw_out = unsafe { &*out_layer.as_ptr() };
+                    if raw_in.width < 0
+                        || raw_in.height < 0
+                        || raw_in.width != raw_out.width
+                        || raw_in.height != raw_out.height
+                    {
                         return Err(ae::Error::BadCallbackParameter);
                     }
-                    let canvas = ae::Rect {left: 0, top: 0, right: in_layer.width() as i32, bottom: in_layer.height() as i32};
+                    let canvas = ae::Rect {left: 0, top: 0, right: raw_in.width, bottom: raw_in.height};
                     legacy_history(in_data,&mut s,canvas,in_data.time_step())?;
                     render_worlds(in_data, &s, canvas, Some(&in_layer), &mut out_layer, false,&self.labels)
                 })();
