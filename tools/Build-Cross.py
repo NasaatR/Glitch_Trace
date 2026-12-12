@@ -27,6 +27,7 @@ def main():
     version=info['package'];prefix=info['prefix']
     run(sys.executable,'tools/release_version.py','--check')
     run(sys.executable,'tools/check_parameter_compat.py')
+    run(sys.executable,'tests/test_build_checks.py')
     sources=sorted([ROOT/'Cargo.toml',ROOT/'Cargo.lock',ROOT/'build.rs',ROOT/'.cargo/config.toml',ROOT/'tools/release_version.py',ROOT/'tools/Build-Cross.py',
         ROOT/'installer/version.iss',ROOT/'installer/GlitchTrace.iss',ROOT/'tools/collect_licenses.py',ROOT/'tools/check_parameter_compat.py',ROOT/'tools/verify_pe.py',ROOT/'tools/check-es3.cjs',ROOT/'tools/es3/acorn/dist/acorn.js',ROOT/'examples/export_fixture.rs']+
         list((ROOT/'src').rglob('*.rs'))+list((ROOT/'build_support').rglob('*.rs'))+
@@ -42,17 +43,18 @@ def main():
     run('cargo','fmt','--all','--','--check',env=env)
     run('rustfmt','--edition','2024','--check','installer/standalone.rs',env=env)
     run('cargo','test','--locked','--offline',env=env)
+    run('cargo','run','--quiet','--locked','--offline','--bin','glitchtrace-diagnostics','--','--help',env=env)
     jsx_status='not run'
     if shutil.which('node'):
         fixture=ROOT/'target/export-qa'
         run('cargo','run','--quiet','--locked','--offline','--example','export_fixture','--',fixture,env=env)
         checked=subprocess.check_output(['node','tools/check_export_jsx.js',str(fixture/'coordinates.jsx')],cwd=ROOT,env=env,text=True)
         result=json.loads(checked)
-        (ROOT/'docs/validation'/f'{info["display"]}-jsx-contract.json').write_text(checked,encoding='utf-8')
+        (fixture/'jsx-contract.json').write_text(checked,encoding='utf-8')
         jsx_status=f'{result["checks"]} generated-JSX Node contract checks passed; not AE execution'
         syntax=subprocess.check_output(['node','tools/check-es3.cjs','assets/import-nulls.jsx',
             *[str(fixture/name) for name in ['coordinates.jsx','coordinates-direct.jsx','range.jsx','range-direct.jsx']]],cwd=ROOT,env=env,text=True)
-        (ROOT/'docs/validation'/f'{info["display"]}-es3.json').write_text(syntax,encoding='utf-8')
+        (fixture/'es3.json').write_text(syntax,encoding='utf-8')
     run('cargo','clippy','--locked','--offline','--all-targets','--','-D','warnings',env=env)
     run('cargo','clippy','--locked','--offline','--all-targets','--target',target,'--','-D','warnings',env=env)
     run('cargo','test','--locked','--offline','--target',target,'--no-run',env=env)
@@ -66,6 +68,9 @@ def main():
         shutil.copy2(ROOT/f,dist/f)
     if (dist/'docs').exists():shutil.rmtree(dist/'docs')
     shutil.copytree(ROOT/'docs',dist/'docs')
+    (dist/'docs/validation').mkdir(parents=True, exist_ok=True)
+    for name in ['jsx-contract.json', 'es3.json']:
+        shutil.copy2(fixture/name, dist/'docs/validation'/('current-build-'+name))
     notice=(f'GlitchTrace {info["display"]}\n\nDouble-click {prefix}_Setup.exe.\n'
         'Close After Effects first. Approve the normal Windows administrator prompt.\n'
         'Open AE: Effects > Nasaat > GlitchTrace; set Key Color and Show Mask.\n'
@@ -110,7 +115,7 @@ def main():
         'gdi_dialog':'Windows test compiled, not executed',
         'after_effects_execution':'v4.4 correct-Nulls-then-crash reported; v4.4.1 idle/memory guards retained; v4.6 upstream bake/export linked; actual AE retest unavailable',
         'reference_render_comparison':'not run',
-        'parameter_compatibility':'133 issued names/ordinals/disk IDs retained; 1 command appended; 83 mapped controls; common factory exact; AE migration unrun',
+        'parameter_compatibility':'134 issued names/ordinals/disk IDs retained; 83 mapped controls; common factory exact; AE migration unrun',
         'user_defaults':'bundled user-supplied common factory preset; 64 named local presets, clipboard import/export, bounded undo, legacy MyDefault import; personal presets explicitly applied',
         'label_cache':'32 immutable masks / 8000000 bytes; exact font-family/scale/bold/alignment keys; no GPU/MFR claim',
         'typography':'All 12 content modes support chosen system fonts/Bold; preserved default pixel look; native Style Studio sample preview with six pages; Windows UI execution unrun',

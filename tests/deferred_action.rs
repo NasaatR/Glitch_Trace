@@ -189,3 +189,33 @@ fn owned_resources_are_disposed_outside_queue_lock() {
     drop(pending);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn unexpected_response_panic_still_disposes_each_distinct_handle_once() {
+    use glitchtrace::deferred_action::collect_results;
+    for (result, error, expected) in [(1, 3, 2), (3, 3, 1), (3, 0, 1)] {
+        let m = memory(b"ok", b"");
+        // Handle 3 is absent, simulating a panic in the test backend.
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collect_results(&m, 0, result, error)
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(
+            m.log
+                .borrow()
+                .iter()
+                .filter(|(op, _)| *op == "free")
+                .count(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn unreadable_native_error_keeps_code_and_skips_reading_unused_success_result() {
+    let mut m = memory(b"Created 9", b"failed");
+    m.fail = true;
+    let message = glitchtrace::deferred_action::collect_results(&m, 72, 1, 2).unwrap_err();
+    assert!(message.contains("72") && message.contains("Injected"));
+    assert!(!m.log.borrow().contains(&("len", 1)));
+}

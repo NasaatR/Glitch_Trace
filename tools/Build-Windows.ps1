@@ -18,6 +18,7 @@ try {
     $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
     if (-not (Test-Path $iscc)) { throw 'Build prerequisite missing: Inno Setup 6. This is not required for end-user installation.' }
     Invoke-Checked 'python' @('tools/release_version.py','--check')
+    Invoke-Checked 'python' @('tests/test_build_checks.py')
     if (Test-Path vendor) { $Offline = $true }
     $resolve = @('--locked')
     if ($Offline) { $resolve += '--offline' }
@@ -43,6 +44,7 @@ try {
     $packageVersion = ((Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches.Groups[1].Value)
     Invoke-Checked 'python' @('tools/verify_pe.py','dist/GlitchTrace.aex','--version',$packageVersion)
     Invoke-Checked 'python' @('tools/check_windows_load.py','dist/GlitchTrace.aex')
+    Invoke-Checked (Join-Path $root 'dist/glitchtrace-diagnostics.exe') @('--help')
     Invoke-Checked 'python' @('tools/collect_licenses.py')
     Invoke-Checked $iscc @('installer/GlitchTrace.iss')
     $prefix = (& python tools/release_version.py --prefix).Trim()

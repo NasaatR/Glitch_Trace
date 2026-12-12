@@ -1,6 +1,8 @@
 //! Upstream-only analysis from idle; owns AEGP resources, never PF pointers.
 use crate::{
     core::{self, Pixel},
+    frame::Bounds,
+    pixels::{Format, World},
     presets::Preset,
     tracking::{Range, Tracker},
     win_nulls::Lease,
@@ -36,11 +38,15 @@ struct Source {
 impl Drop for Source {
     fn drop(&mut self) {
         let _context = ae::PicaBasicSuite::from_sp_basic_suite_raw(self.basic as *const _);
-        if let Ok(s) = Lease::<sys::AEGP_StreamSuite6>::new(
-            self.basic as *const _,
-            sys::kAEGPStreamSuite.as_ptr(),
-            sys::kAEGPStreamSuiteVersion6 as i32,
-        ) {
+        if let Ok(s) = unsafe {
+            // SAFETY: the live AE context owns the basic suite and the SDK
+            // name/version below match the requested table for this scope.
+            Lease::<sys::AEGP_StreamSuite6>::new(
+                self.basic as *const _,
+                sys::kAEGPStreamSuite,
+                sys::kAEGPStreamSuiteVersion6 as i32,
+            )
+        } {
             unsafe {
                 if let Some(dispose) = (*s.ptr).AEGP_DisposeStream {
                     for (_, h) in self.streams.drain(..) {
@@ -186,11 +192,13 @@ pub(crate) fn capture(
 // Repeated native callback borrows a stable atomic; never reconstructs/frees a Box.
 unsafe extern "C" fn cancel(p: *mut c_void, out: *mut sys::A_Boolean) -> sys::A_Err {
     unsafe {
-        if let (Some(flag), Some(out)) = ((p as *const AtomicBool).as_ref(), out.as_mut()) {
+        if let Some(flag) = (p as *const AtomicBool).as_ref()
+            && !out.is_null()
+        {
             if windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1b) < 0 {
                 flag.store(true, Ordering::Relaxed);
             }
-            *out = flag.load(Ordering::Relaxed) as _;
+            out.write(flag.load(Ordering::Relaxed) as _);
             0
         } else {
             1
@@ -268,11 +276,15 @@ impl ScanJob {
         let render = suites::Render::new().map_err(error)?;
         let worlds = suites::World::new().map_err(error)?;
         let streams = suites::Stream::new().map_err(error)?;
-        let raw = Lease::<sys::AEGP_RenderSuite5>::new(
-            self.source.basic as *const _,
-            sys::kAEGPRenderSuite.as_ptr(),
-            sys::kAEGPRenderSuiteVersion5 as i32,
-        )?;
+        let raw = unsafe {
+            // SAFETY: the live AE context owns the basic suite and the SDK
+            // name/version below match the requested table for this scope.
+            Lease::<sys::AEGP_RenderSuite5>::new(
+                self.source.basic as *const _,
+                sys::kAEGPRenderSuite,
+                sys::kAEGPRenderSuiteVersion5 as i32,
+            )
+        }?;
         let checkout = unsafe { (*raw.ptr).AEGP_RenderAndCheckoutLayerFrame }
             .ok_or("AE upstream render is unavailable")?;
         for n in 0..self.range.count {
@@ -357,6 +369,9 @@ impl ScanJob {
                     .fill_out_pf_effect_world(world, &mut w)
                     .map_err(error)?;
                 let region = render.rendered_region(h).map_err(error)?;
+                if w.width < 0 || w.height < 0 {
+                    return Err("Invalid upstream dimensions".into());
+                }
                 if w.width == 0 || w.height == 0 {
                     return Ok(vec![]);
                 }
@@ -461,102 +476,48 @@ fn copy_pixels(
         .checked_mul(height)
         .filter(|n| *n > 0 && *n <= 32000000)
         .ok_or("Upstream frame exceeds 32 million pixels")?;
-    let size = match kind {
-        aegp::WorldType::U8 => 4,
-        aegp::WorldType::U15 => 8,
-        aegp::WorldType::F32 => 16,
+    let format = match kind {
+        aegp::WorldType::U8 => Format::Argb8,
+        aegp::WorldType::U15 => Format::Argb16,
+        aegp::WorldType::F32 => Format::ArgbFloat,
         _ => return Err("Unsupported upstream pixel format".into()),
     };
     if r.left > r.right || r.top > r.bottom {
         return Err("Invalid upstream rendered region".into());
     }
-    let l = r.left.max(0).min(w.width) as usize;
-    let right = r.right.max(0).min(w.width) as usize;
-    let top = r.top.max(0).min(w.height) as usize;
-    let bottom = r.bottom.max(0).min(w.height) as usize;
+    // AEGP_GetRenderedRegion is world-local. Add the origin only once, when
+    // publishing boxes to the layer-coordinate tracker.
+    let canvas =
+        Bounds::from_size([0, 0], w.width, w.height).ok_or("Invalid upstream dimensions")?;
+    let valid = canvas.intersection(r.into());
     pixels
         .try_reserve(count.saturating_sub(pixels.len()))
         .map_err(|_| "Not enough memory for upstream frame")?;
     pixels.resize(count, [0.; 4]);
-    if l != 0 || top != 0 || right != width || bottom != height {
+    if valid != canvas {
         pixels.fill([0.; 4]);
     }
-    if l >= right || top >= bottom {
+    if valid.is_empty() {
         return Ok(());
     }
-    let layout = crate::frame::checked_world_layout(
+    let world = World::new(
+        w.data.cast(),
         w.width,
         w.height,
         w.rowbytes as isize,
-        size as usize,
-        w.data.is_null(),
+        [0, 0],
+        format,
     )
     .ok_or("Invalid upstream frame stride/data")?;
-    let stride = layout.stride;
-    match kind {
-        aegp::WorldType::U8 => {
-            const INV_255: f32 = 1.0 / 255.0;
-            for y in top..bottom {
-                if y % 32 == 0 && !keep() {
-                    return Err("Cancelled".into());
-                }
-                let offset = crate::frame::row_byte_offset(y, stride)
-                    .ok_or("Invalid upstream frame stride/data")?;
-                let row = unsafe { w.data.cast::<u8>().offset(offset) };
-                let dst = &mut pixels[y * width + l..y * width + right];
-                for (i, out) in dst.iter_mut().enumerate() {
-                    let p = unsafe {
-                        std::ptr::read_unaligned(row.cast::<sys::PF_Pixel8>().add(l + i))
-                    };
-                    *out = [
-                        p.red as f32 * INV_255,
-                        p.green as f32 * INV_255,
-                        p.blue as f32 * INV_255,
-                        p.alpha as f32 * INV_255,
-                    ];
-                }
+    // SAFETY: the receipt guards the source until copy_pixels returns. The
+    // rendered region excludes uninitialized data, including row padding.
+    unsafe {
+        world.read_into(valid, canvas, pixels, || {
+            if keep() {
+                Ok(())
+            } else {
+                Err("Cancelled".into())
             }
-        }
-        aegp::WorldType::U15 => {
-            const INV_32768: f32 = 1.0 / 32768.0;
-            for y in top..bottom {
-                if y % 32 == 0 && !keep() {
-                    return Err("Cancelled".into());
-                }
-                let offset = crate::frame::row_byte_offset(y, stride)
-                    .ok_or("Invalid upstream frame stride/data")?;
-                let row = unsafe { w.data.cast::<u8>().offset(offset) };
-                let dst = &mut pixels[y * width + l..y * width + right];
-                for (i, out) in dst.iter_mut().enumerate() {
-                    let p = unsafe {
-                        std::ptr::read_unaligned(row.cast::<sys::PF_Pixel16>().add(l + i))
-                    };
-                    *out = [
-                        p.red as f32 * INV_32768,
-                        p.green as f32 * INV_32768,
-                        p.blue as f32 * INV_32768,
-                        p.alpha as f32 * INV_32768,
-                    ];
-                }
-            }
-        }
-        _ => {
-            for y in top..bottom {
-                if y % 32 == 0 && !keep() {
-                    return Err("Cancelled".into());
-                }
-                let offset = crate::frame::row_byte_offset(y, stride)
-                    .ok_or("Invalid upstream frame stride/data")?;
-                let row = unsafe { w.data.cast::<u8>().offset(offset) };
-                let dst = &mut pixels[y * width + l..y * width + right];
-                for (i, out) in dst.iter_mut().enumerate() {
-                    let p = unsafe {
-                        std::ptr::read_unaligned(row.cast::<sys::PF_PixelFloat>().add(l + i))
-                    };
-                    *out = [p.red, p.green, p.blue, p.alpha];
-                }
-            }
-        }
+        })
     }
-    Ok(())
 }

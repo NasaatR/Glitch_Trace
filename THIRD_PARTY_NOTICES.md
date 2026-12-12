@@ -11,6 +11,9 @@ from the exact Cargo.lock source packages; it must accompany redistribution.
   downloaded or bundled by GlitchTrace.
 - `pipl` 0.1.1: Adrian Eddy and contributors; MIT OR Apache-2.0.
   [Upstream](https://github.com/virtualritz/after-effects/tree/master/pipl).
+- [Rayon](https://github.com/rayon-rs/rayon) 1.12.0, MIT OR Apache-2.0, provides scoped CPU workers. [Proptest](https://github.com/proptest-rs/proptest) 1.12.0, MIT OR Apache-2.0, is used for testing.
+- The arbitrary parameter adapter uses the existing locked bincode 2.0.1 (MIT) and hash32 1.0.0 (MIT OR Apache-2.0) formats directly.
+- The build uses Acorn 8.15.0 to parse JSX. The original source provenance, MIT license and copyright notice are in [tools/es3/acorn](tools/es3/acorn/).
 - Other transitive dependencies are pinned in Cargo.lock; their individual notices
   and license files are bundled with binary packages.
 

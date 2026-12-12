@@ -40,7 +40,7 @@ pub fn sample_times(current: i32, step: i32, frames: usize) -> Vec<i32> {
         return Vec::new();
     }
     (1..=frames.min(MAX_HISTORY))
-        .map_while(|n| current.checked_sub(step.checked_mul(n as i32)?))
+        .map_while(|n| i32::try_from(i64::from(current) - i64::from(step) * n as i64).ok())
         .collect()
 }
 #[derive(Clone, Debug)]

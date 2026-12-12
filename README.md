@@ -8,7 +8,9 @@
 
 Native After Effects CPU SmartFX plugin (`Effects > Nasaat > GlitchTrace`) that detects color regions and renders HUD bounding boxes, coordinate/template readouts, center markers, motion trails, curved connections, arrows, and full-range After Effects Null animations. Made by Nasaat.
 
-Current source is **v4.7.5** — non-destructive **Style Studio**, schema-1 **Settings Snapshots**, **Apply Look** visual merging, portable **Multi-Preset Packs**, Style Studio **Sample Scenes**, sanitized path-redacted diagnostics, and strict `PiPL -> 16000` PE checks. Core, Windows native link, PE/PiPL, LoadLibrary, and installer packaging pass; **actual After Effects execution, the prior post-Null crash retest, GPU/MFR, and reference parity remain open** (see [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md)).
+This tree includes the **Astra R1 source patch for v4.7.5**. The project keeps the issued effect identity, controls, factory preset and release numbers. Read `ASTRA_CHANGES.md` in the source root for the audit, performance measurements and remaining host checks. Use a fresh release number before distributing binaries built from the patch.
+
+The Windows x64 target uses the SDK 25.6 bindings. **After Effects 2025, 2026 and 2027 require separate host testing**. Earlier release CI and LoadLibrary results apply only to the builds they tested. The reported crash after creating nine Nulls remains open. See [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md).
 
 ---
 
@@ -80,16 +82,27 @@ Setup targets **Windows 11 x64** (`10.0.22000+`, `After Effects 25.6 / 26.x`); m
 
 ---
 
-## Development & Verified Checks
+## Render and diagnostic behavior
 
-Requires Rust (`1.88+`, locked `1.99.1`), Python 3.11+, Node.js (for Acorn ES3 JSX checks), and MSVC Build Tools + Inno Setup 6 (or MinGW-w64 for `tools/Build-Cross.py`). No binary screenshots are checked into Git; render an offline CPU preview PPM locally with `cargo run --example render_fixture -- target/preview.ppm`.
+- A small output ROI still needs the entire input for connected components, labels and connections. Empty bounds queries skip pixel work. Current and historical canvases may have different origins.
+- The core reads premultiplied RGBA. For a known straight source outside AE, call `core::premultiply_straight` once. Do not convert an AE world a second time. Float HDR values can exceed alpha.
+- The effect report includes depth, canvas dimensions, origin, output rectangle, preview scale, region count and timing. It retains the latest error across successful tiles. These render details are process-wide. The settings summary describes the selected instance.
+- `glitchtrace-diagnostics.exe --stdout` prints a local report without writing a file. Run without options to save a report. Review paths and adapter names before sharing.
+
+## Development and validation
+
+Requires Rust (`1.88+` declared, CI selects `1.99.1`), Python 3.11+, Node.js (for Acorn ES3 JSX checks), and MSVC Build Tools + Inno Setup 6 (or MinGW-w64 for `tools/Build-Cross.py`). No binary screenshots are checked into Git; render an offline CPU preview PPM locally with `cargo run --example render_fixture -- target/preview.ppm`.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
+python -m unittest discover -s tests -p "test_*.py"
+cargo run --release --locked --example benchmark_core -- 7 > candidate.jsonl
 ```
+
+Use the same benchmark command on the base tree and run `python tools/compare_benchmarks.py baseline.jsonl candidate.jsonl`. A changed output hash or region count fails the comparison. For a Linux cross-build install the Rust `x86_64-pc-windows-gnu` target and MinGW-w64 with `windres`. Run `cargo fetch --locked` once, then `python tools/Build-Cross.py` offline. Windows uses `tools/Build-Windows.ps1`.
 
 - **Automated checks:** formatting, Clippy `-D warnings`, Rust core/Win32 GDI/HWND/WCAG/diagnostics/preset-pack tests, `tools/check_parameter_compat.py` (134 stable `Params` IDs, 83 mapped settings), `tools/release_version.py --check`, `tools/check_export_jsx.js`, `tools/check-es3.cjs` (Acorn 8.15.0 strict ES3), `tools/verify_pe.py`, `tools/check_windows_load.py`, and GitHub Actions `windows-2025` MSVC + Inno Setup 6 lifecycle validation.
 - **Open gates:** Actual After Effects load/render/Undo/nine-Null crash retest, GPU (`CUDA` plan in [GPU Roadmap](docs/GPU_ROADMAP.md)), MFR, and reference visual parity remain host-unverified.

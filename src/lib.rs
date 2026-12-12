@@ -55,3 +55,9 @@ pub mod tracking;
 mod win_progress;
 #[cfg(windows)]
 mod win_tracking;
+
+#[cfg(any(windows, test))]
+mod pixels;
+
+#[cfg(any(windows, test))]
+mod host_value;

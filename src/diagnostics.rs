@@ -18,6 +18,20 @@ pub struct InstalledAex {
     pub bytes: u64,
 }
 
+/// PF_OutData has a fixed-size C string. Clear stale bytes and truncate
+/// only on UTF-8 boundaries, including after a prior longer message.
+#[cfg(any(windows, test))]
+pub(crate) fn write_host_message(out: &mut [std::ffi::c_char], text: &str) {
+    out.fill(0);
+    let mut end = text.len().min(out.len().saturating_sub(1));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    for (dst, b) in out.iter_mut().zip(text[..end].bytes()) {
+        *dst = if b == 0 { b' ' } else { b } as _;
+    }
+}
+
 /// Redacts Windows user-profile path prefixes (`C:\Users\<name>\...`) so reports never leak usernames.
 pub fn redact_user_paths(raw: &str) -> String {
     let mut out = raw.to_owned();
@@ -273,6 +287,8 @@ pub fn format_effect_report(
         redact_user_paths(last_error)
     };
     let clean_action = redact_user_paths(null_action);
+    let last_render = redact_user_paths(last_render);
+    let build_sha = redact_user_paths(build_sha);
     format!(
         "GlitchTrace {display_version}\r\n\
 Build: {build_sha}\r\n\
@@ -280,11 +296,11 @@ OS: {} / {}\r\n\
 Host ID: {host_id}\r\n\
 AE effect API: {api_version}\r\n\
 AE scripting: {scripting_status}\r\n\
-Renderer actually used: CPU / SmartFX / 8-16-32 bpc / GPU backend not implemented / MFR not advertised\r\n\
+Renderer capabilities: CPU / SmartFX / 8-16-32 bpc / GPU backend not implemented / MFR not advertised\r\n\
 Active instance profile (no paths/custom text): {instance_profile}\r\n\
 Settings store: {store}\r\n\
 Installed AEX scan: {aex}\r\n\
-Latest process-wide render (may belong to another instance):\r\n\
+Latest successful process-wide render (may belong to another instance):\r\n\
 {last_render}\
 Last recorded error: {clean_error}\r\n\
 Last Create AE Nulls action: {clean_action}\r\n\r\n\
@@ -305,6 +321,13 @@ pub fn diagnostics_dir() -> Result<PathBuf, String> {
 }
 
 pub fn save_report_in(dir: &Path, prefix: &str, report: &str) -> Result<PathBuf, String> {
+    if prefix.len() > 48
+        || !prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("Invalid diagnostic report prefix".into());
+    }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -326,8 +349,11 @@ pub fn save_report_in(dir: &Path, prefix: &str, report: &str) -> Result<PathBuf,
             .open(&path)
         {
             Ok(mut f) => {
-                f.write_all(report.as_bytes()).map_err(|e| e.to_string())?;
-                f.sync_all().map_err(|e| e.to_string())?;
+                if let Err(e) = f.write_all(report.as_bytes()).and_then(|_| f.sync_all()) {
+                    drop(f);
+                    let _ = fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -364,6 +390,33 @@ mod tests {
             }
         }
         panic!("exhausted temp dir attempts");
+    }
+
+    #[test]
+    fn fixed_host_messages_are_nul_terminated_and_utf8_safe() {
+        let mut buf = [1; 256];
+        for text in [
+            "x".repeat(252) + "🔥",
+            "Щ".repeat(200),
+            "a\0b".into(),
+            String::new(),
+        ] {
+            write_host_message(&mut buf, &text);
+            let stop = buf.iter().position(|&b| b == 0).unwrap();
+            let bytes: Vec<_> = buf[..stop].iter().map(|&b| b as u8).collect();
+            let shown = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.replace('\0', " ").starts_with(shown));
+            assert!(stop >= text.len().min(255).saturating_sub(3));
+            assert!(buf[stop..].iter().all(|&b| b == 0));
+        }
+    }
+
+    #[test]
+    fn diagnostic_prefix_cannot_escape_directory() {
+        let dir = temp_dir("prefix");
+        assert!(save_report_in(&dir, "../bad", "x").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

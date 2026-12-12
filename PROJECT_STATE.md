@@ -1,5 +1,15 @@
 # GlitchTrace project state
 
+## 2026-12-12 · Astra R1 integrated & Windows x64 MSVC verified (on v4.7.5)
+
+The supplied 191-file archive (`575f1f4`) is the base. This integration preserves release numbering (`4.7.5`), installer identity, 134 parameter identities, 83 settings and factory JSON unchanged. Issued `v4.6`–`v4.7.5` assets remain immutable. See [ASTRA_CHANGES.md](ASTRA_CHANGES.md) for the audit, performance data, reproducible commands and unresolved risks.
+
+R1 updates SmartFX checkouts, typed arbitrary stream serialization (`src/host/arbitrary.rs`, `src/host_value.rs`), native pixel access (`src/pixels.rs`), caller-thread cancellation, SSE/Rayon CPU mask processing (`src/core/mask.rs`), in-place owned-buffer render reuse, and standalone diagnostics (`src/bin/glitchtrace-diagnostics.rs`). Integration fixed `tests/diagnostics_cli.rs` on Windows x64 by removing inherited `ProgramW6432`/`APPDATA` so `CreateProcessW` does not overwrite `ProgramFiles` in child test runs.
+
+Native Windows x64 MSVC (`rustc 1.100.1`) verification passed: **197/197 Rust tests** (51 unit including 7 synthetic Windows SDK SmartFX/Arbitrary/PreRender/SmartRender tests and Win32 HWND/GDI tests + 146 integration), `cargo fmt`, `rustfmt installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, release MSVC `.aex` link + `verify_pe.py --version 4.7.5` + `check_windows_load.py` (`LoadLibraryW`/`FreeLibrary`), `collect_licenses.py` (91 locked deps), 6/6 Python build/handoff checks, 134-param compat check, 20 JSX Node contracts + Acorn 8.15.0 ES3, exact `render_fixture` PPM SHA-256 (`7c98ec64400a99dc9aa3fbd9111aca65252602a666768ebd33efe21eb436be4a`), and paired Windows MSVC `benchmark_core -- 7` (all 4 output hashes unchanged: 1080p sparse `2.35x` mask / `1.24x` render, 1080p blur 8 `2.30x` / `1.57x`, 4K sparse `2.88x` / `1.26x`, 4K blur 8 `2.34x` / `1.64x`).
+
+**Next action** — Retest the post-nine-Null crash in a disposable Windows AE 25.6 project, then run the saved-project and 25.6/26.x/27.x [acceptance matrix](docs/HOST_CHECKS.md). No live After Effects execution is claimed. Assign a fresh version number before publishing a formal user release. Session ready for handback. No active owner.
+
 ## v4.7.5 Wave 5 (README Polish, OS-Target Accuracy & Test Hygiene) — 2026-11-30 (Antigravity)
 
 Compatible Wave 5 final documentation, badge, OS-target accuracy, and test-isolation polish building cleanly on `v4.7.4` (`645e0a6`, CI run `46348486621`).

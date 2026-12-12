@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 
 def verify(path, expected_version=None):
+    if not __debug__:
+        raise SystemExit("PE checks require Python without -O.")
     b = Path(path).read_bytes()
     def u16(p): return struct.unpack_from('<H', b, p)[0]
     def u32(p): return struct.unpack_from('<I', b, p)[0]
@@ -34,7 +36,11 @@ def verify(path, expected_version=None):
     assert 'PluginDataEntryFunction2' in exported, exported
     base = off(u32(opt+112+16))
     payloads = []
+    seen = set()
     def walk(rel, path):
+        if rel in seen or len(path) > 2:
+            raise ValueError("Invalid PE resource tree")
+        seen.add(rel)
         p = base+rel
         count = u16(p+12)+u16(p+14)
         for i in range(count):
@@ -89,6 +95,9 @@ def verify(path, expected_version=None):
             return values[0]
         flags=flag(b'eGLO');flags2=flag(b'eGL2')
         assert flags & ((1<<1)|(1<<26)) == (1<<1)|(1<<26), 'Missing wide-time/UI flags'
+        assert flags & (1<<25), 'Missing deep color support'
+        assert not flags & (1<<10), 'Whole-image detection cannot be pixel independent'
+        assert flags2 & ((1<<10)|(1<<12)) == (1<<10)|(1<<12), 'Missing SmartFX/float support'
         assert flags2 & (1<<17), 'Missing automatic temporal dependency tracking'
         if tuple(parts)>=(4,3,0):
             assert flags & (1<<2) and flags2 & 1, "Missing time-template dynamic flag capability"

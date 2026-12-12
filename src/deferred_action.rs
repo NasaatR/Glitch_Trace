@@ -89,15 +89,27 @@ pub fn collect_results(
     result: usize,
     error: usize,
 ) -> Result<String, String> {
-    let value = read(memory, result);
-    let message = read(memory, error);
-    if result != 0 {
-        memory.free(result);
+    // Script results can be absent, aliased or returned even on native
+    // failure. Install the guard before attempting to lock either buffer.
+    struct Handles<'a, M: ResultMemory>(&'a M, usize, usize);
+    impl<M: ResultMemory> Drop for Handles<'_, M> {
+        fn drop(&mut self) {
+            if self.1 != 0 {
+                self.0.free(self.1);
+            }
+            if self.2 != 0 && self.2 != self.1 {
+                self.0.free(self.2);
+            }
+        }
     }
-    if error != 0 && error != result {
-        memory.free(error);
-    }
-    let message = message?;
+    let _handles = Handles(memory, result, error);
+    let message = read(memory, error).map_err(|reason| {
+        if code == 0 {
+            reason
+        } else {
+            format!("AE script failed ({code}): {reason}")
+        }
+    })?;
     if code != 0 || !message.is_empty() {
         return Err(if message.is_empty() {
             format!("AE script failed ({code})")
@@ -105,7 +117,7 @@ pub fn collect_results(
             message
         });
     }
-    let value = value?;
+    let value = read(memory, result)?;
     if !value.starts_with("Created ") {
         return Err(
             "AE did not confirm Null creation. Inspect the composition before retrying.".into(),

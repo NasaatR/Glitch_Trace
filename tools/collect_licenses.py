@@ -1,15 +1,24 @@
-"""Bundle notices from the exact locked vendored dependencies, without network access."""
+"""Bundle notices from the exact locked vendored or cached dependencies, without network access."""
 from pathlib import Path
-import json, shutil, tomllib
+import json, shutil, subprocess, tomllib
 ROOT=Path(__file__).resolve().parents[1]
 def main():
+    if not __debug__:
+        raise SystemExit('License checks require Python without -O.')
+    # The connected build runs cargo fetch. A vendor directory is optional.
+    cached = {}
+    if not (ROOT/'vendor').is_dir():
+        result = subprocess.check_output(
+            ['cargo', 'metadata', '--format-version', '1', '--offline', '--locked'], cwd=ROOT)
+        cached = {(p['name'], p['version'], p['source']): Path(p['manifest_path']).parent
+                  for p in json.loads(result)['packages'] if p.get('source')}
     destination=ROOT/'dist/third-party-licenses'
     if destination.exists():shutil.rmtree(destination)
     count=0
     for package in tomllib.loads((ROOT/'Cargo.lock').read_text())['package']:
         if 'source' not in package:continue
         name,version=package['name'],package['version']
-        source=ROOT/'vendor'/name
+        source=cached.get((name,version,package['source']), ROOT/'vendor'/name)
         if not (source/'Cargo.toml').is_file():source=ROOT/'vendor'/f'{name}-{version}'
         metadata=tomllib.loads((source/'Cargo.toml').read_text(encoding='utf-8'))['package']
         if metadata['name']!=name or metadata['version']!=version:
@@ -17,6 +26,11 @@ def main():
             metadata=tomllib.loads((source/'Cargo.toml').read_text(encoding='utf-8'))['package']
         assert metadata['name']==name and metadata['version']==version,(name,version)
         files={p for pattern in ['LICENSE*','LICENCE*','COPYING*','COPYRIGHT*','NOTICE*'] for p in source.glob(pattern) if p.is_file()}
+        # This target-only dependency carries its complete license in AUTHORS.
+        if name == 'r-efi' and (source/'AUTHORS').is_file():
+            authors=source/'AUTHORS'
+            assert 'Permission is hereby granted' in authors.read_text(encoding='utf-8')
+            files.add(authors)
         if metadata.get('license-file'):
             explicit=(source/metadata['license-file']).resolve()
             assert explicit.is_relative_to(source.resolve()) and explicit.is_file(),explicit

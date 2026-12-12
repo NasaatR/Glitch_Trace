@@ -1,5 +1,23 @@
 # After Effects acceptance
 
+## Astra R1 qualification on Windows x64
+
+Run each row on a disposable project copy and capture the exact AEX SHA-256, AE build, Windows build, project working space, pixel aspect ratio and render settings. Keep the known-good plug-in available for comparison. Load only one plug-in with this match name per AE process.
+
+| Host | Evidence before release | Current status |
+|---|---|---|
+| AE 2025, 25.6 | SDK baseline. Verify discovery, old AEP streams, frame comparisons and the Null regression. Test other 25.x builds separately. | Pending |
+| AE 2026, 26.x | Repeat on the production patch level. Check interactive preview, queued render, cache invalidation and cancellation. | Pending |
+| AE 2027, 27.x | Check actual SDK and suite availability on the target build. Repeat all tests before adding a compatibility claim. | Pending |
+
+1. **Start with the nine-Null crash.** Use a disposable comp with nine separated regions. Create the Nulls once, wait through several idle cycles and verify nine layers, one undo step, no second submission, no modal success loop and no crash on Undo, Redo, project close or exit. Capture crash logs and the last report on failure. Repeat with scripting disabled and while cancelling a full-range job.
+2. **Check project persistence.** In an issued v4.7.5 project use separate instances with Cyrillic, emoji, multiline labels, a template and an installed font. Reopen, duplicate, copy/paste, reset, undo and save a new copy. Compare exported settings and each resulting string. Reopen that copy in a separate session of the issued build. Check the parameter UI and defaults after each step.
+3. **Compare the same frame at 8, 16 and 32 bpc.** Include exact 8-bit picker values with threshold zero, 16-bit white at 32768, float negatives and HDR values above one. Check straight and premultiplied interpretations of the same source, fractional alpha edges and a downstream effect that requests RGB at zero alpha. Untouched RGB must survive. A translucent overlay must not expose hidden color.
+4. **Compare full renders with crops at the same scale.** Use a 1921 × 1081 comp with an upstream expanding effect and a translated input. Put two detected regions on opposite sides of a narrow ROI. The connection across the middle must match the full render. Exercise disjoint requests, a one-pixel border, negative origins, animated origin changes and an adjustment layer with no input. Repeat for full, half, quarter and asymmetric X/Y resolution. Check upper/lower fields and alpha-only requests separately.
+5. **Check the render lifecycle.** Scrub forward and backward across the layer in-point while using 16 history frames. Compare cold-cache frames in shuffled order with sequential renders. Cancel during blur, during a history checkout and during output. Force a bounds-only query, then unload. Monitor outstanding receipts, process memory, worker count and errors after repeated cycles.
+6. **Check both build routes.** Run the Windows test suite including the synthetic callback tests, LoadLibrary check and installer lifecycle. In AE compare preview and render queue output with host MFR enabled and disabled. The plug-in keeps MFR and GPU capability flags off. Record failures separately from cross-link results.
+
+
 ## v4.6 full-range bake/export — native host checks pending
 
 - Retest nine-region post-create crash first: silent success,diagnostic status,

@@ -15,18 +15,30 @@ pub(crate) struct Lease<T> {
     version: i32,
 }
 impl<T> Lease<T> {
-    pub(crate) fn new(
+    /// # Safety
+    /// The caller supplies an application-owned SPBasicSuite valid through
+    /// Drop and the SDK name and version for the precise table type T.
+    pub(crate) unsafe fn new(
         basic: *const sys::SPBasicSuite,
-        name: *const u8,
+        name: &'static [u8],
         version: i32,
     ) -> Result<Self, String> {
         unsafe {
+            if std::ffi::CStr::from_bytes_with_nul(name).is_err() || !basic.is_aligned() {
+                return Err("Invalid AE suite descriptor".into());
+            }
+            let name = name.as_ptr();
             let b = basic.as_ref().ok_or("AE suite context is unavailable")?;
             let mut ptr = std::ptr::null();
+            let release = b.ReleaseSuite.ok_or("AE ReleaseSuite is unavailable")?;
             let call = b.AcquireSuite.ok_or("AE AcquireSuite is unavailable")?;
             let code = call(name.cast(), version, &mut ptr);
-            if code != 0 || ptr.is_null() {
+            if code != 0 {
                 return Err(format!("AE suite acquisition failed ({code})"));
+            }
+            if ptr.is_null() || !ptr.cast::<T>().is_aligned() {
+                release(name.cast(), version);
+                return Err("Invalid AE suite pointer".into());
             }
             Ok(Self {
                 basic,
@@ -85,11 +97,15 @@ impl Runner {
             jobs: Mutex::new(Jobs::default()),
             status: Mutex::new("No Null creation requested".into()),
         });
-        let suite = Lease::<sys::AEGP_RegisterSuite5>::new(
-            basic,
-            sys::kAEGPRegisterSuite.as_ptr(),
-            sys::kAEGPRegisterSuiteVersion5 as i32,
-        )?;
+        let suite = unsafe {
+            // SAFETY: the live AE context owns the basic suite and the SDK
+            // name/version below match the requested table for this scope.
+            Lease::<sys::AEGP_RegisterSuite5>::new(
+                basic,
+                sys::kAEGPRegisterSuite,
+                sys::kAEGPRegisterSuiteVersion5 as i32,
+            )
+        }?;
         let register = unsafe { (*suite.ptr).AEGP_RegisterIdleHook }
             .ok_or("AE idle registration is unavailable")?;
         let raw = Arc::into_raw(Arc::clone(&context));
@@ -267,6 +283,10 @@ impl crate::deferred_action::ResultMemory for ResponseMemory {
             .map_err(|e| format!("Read script result: {e:?}"))
     }
     fn copy_locked(&self, handle: usize, len: usize) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| "Cannot allocate script response")?;
         let ptr = self
             .0
             .lock_mem_handle(handle as _)
@@ -274,7 +294,16 @@ impl crate::deferred_action::ResultMemory for ResponseMemory {
         let copy = if ptr.is_null() {
             Err("AE returned an empty script-result pointer".into())
         } else {
-            Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec())
+            // Copy at most the checked handle length and stop before any
+            // unused allocator slack that follows the terminating NUL.
+            for index in 0..len {
+                let byte = unsafe { ptr.cast::<u8>().add(index).read() };
+                if byte == 0 {
+                    break;
+                }
+                bytes.push(byte);
+            }
+            Ok(bytes)
         };
         let unlock = self
             .0
@@ -287,11 +316,15 @@ impl crate::deferred_action::ResultMemory for ResponseMemory {
     }
 }
 fn execute(basic: *const sys::SPBasicSuite, id: i32, script: &str) -> Result<String, String> {
-    let utility = Lease::<sys::AEGP_UtilitySuite6>::new(
-        basic,
-        sys::kAEGPUtilitySuite.as_ptr(),
-        sys::kAEGPUtilitySuiteVersion6 as i32,
-    )?;
+    let utility = unsafe {
+        // SAFETY: the live AE context owns the basic suite and the SDK
+        // name/version below match the requested table for this scope.
+        Lease::<sys::AEGP_UtilitySuite6>::new(
+            basic,
+            sys::kAEGPUtilitySuite,
+            sys::kAEGPUtilitySuiteVersion6 as i32,
+        )
+    }?;
     let memory = ae::aegp::suites::Memory::new().map_err(|e| format!("AE result memory: {e:?}"))?;
     let script = CString::new(script).map_err(|_| "Invalid script text")?;
     let mut result = std::ptr::null_mut();

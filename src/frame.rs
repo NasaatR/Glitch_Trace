@@ -168,3 +168,86 @@ pub fn with_checkin<T, E>(
         Ok(value) => cleanup.map(|()| value),
     }
 }
+
+/// Half-open rectangles in rendered layer coordinates. Empty rectangles are
+/// canonicalized so an empty union cannot pull a translated layer back to (0,0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Bounds {
+    pub fn from_size([left, top]: [i32; 2], width: i32, height: i32) -> Option<Self> {
+        if width < 0 || height < 0 {
+            return None;
+        }
+        if width == 0 || height == 0 {
+            return Some(Self::default());
+        }
+        Some(Self {
+            left,
+            top,
+            right: left.checked_add(width)?,
+            bottom: top.checked_add(height)?,
+        })
+    }
+    pub fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+    pub fn intersection(self, other: Self) -> Self {
+        let r = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        if r.is_empty() { Self::default() } else { r }
+    }
+    pub fn union(self, other: Self) -> Self {
+        if other.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return other;
+        }
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+    /// Native world dimensions and Rust allocation bounds must both fit.
+    pub fn dimensions(self) -> Option<[usize; 2]> {
+        if self.is_empty() {
+            return Some([0, 0]);
+        }
+        let w = self.right.checked_sub(self.left)? as usize;
+        let h = self.bottom.checked_sub(self.top)? as usize;
+        std::alloc::Layout::array::<crate::core::Pixel>(w.checked_mul(h)?).ok()?;
+        Some([w, h])
+    }
+}
+
+/// Do the ceiling in integer arithmetic before converting scale to float.
+/// A rounded-up f32 product can add a spurious column and shift edge sampling.
+pub fn preview_axis(length: i32, numerator: i32, denominator: u32) -> Option<(i32, f32)> {
+    let n = u32::try_from(numerator).ok()?;
+    if length < 0 || n == 0 || n > denominator {
+        return None;
+    }
+    let pixels = (length as u64 * u64::from(n)).div_ceil(u64::from(denominator));
+    Some((i32::try_from(pixels).ok()?, n as f32 / denominator as f32))
+}
+
+/// Slot zero is the current frame. The first ID probes bounds only.
+pub fn checkout_ids(slot: usize) -> Option<(i32, i32)> {
+    if slot > crate::temporal::MAX_HISTORY {
+        return None;
+    }
+    let bounds = 1 + 2 * slot as i32;
+    Some((bounds, bounds + 1))
+}

@@ -333,145 +333,17 @@ fn checkpoint(cb: &mut impl FnMut() -> bool) -> Result<(), RenderError> {
         Err(RenderError::Cancelled)
     }
 }
-/// Gaussian blur of RGB distance, followed by the binary midpoint of smoothstep.
-/// The threshold in the UI is a percentage; the binary cutoff is half that distance.
-pub fn mask(
-    input: &[Pixel],
-    w: usize,
-    h: usize,
-    s: &Settings,
-    cb: &mut impl FnMut() -> bool,
-) -> Result<Vec<u8>, RenderError> {
-    s.validate()?;
-    if w.checked_mul(h) != Some(input.len()) || w == 0 || h == 0 {
-        return Err(RenderError::Dimensions);
+mod mask;
+pub use mask::mask;
+
+/// Convert a known straight RGBA source once, before analysis. AE worlds are
+/// already premultiplied. Never guess association from HDR channel values.
+pub fn premultiply_straight([r, g, b, a]: Pixel) -> Pixel {
+    if a == 0. {
+        [0.; 4]
+    } else {
+        [r * a, g * a, b * a, a]
     }
-    let cutoff = s.threshold * 0.005;
-    let radius = s.blur.ceil() as i32;
-    let (k0, k1, k2) = (s.key[0], s.key[1], s.key[2]);
-    if radius == 0 {
-        // Direct single-pass binary mask without allocating a full-frame f32 distance buffer.
-        let mut out = zeros::<u8>(input.len())?;
-        for (y, (src_row, dst_row)) in input
-            .chunks_exact(w)
-            .zip(out.chunks_exact_mut(w))
-            .enumerate()
-        {
-            if y % 32 == 0 {
-                checkpoint(cb)?;
-            }
-            for (p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
-                let a = p[3];
-                if a > 0. && a.is_finite() {
-                    let (r, g, b) = if a == 1. {
-                        (p[0], p[1], p[2])
-                    } else {
-                        (p[0] / a, p[1] / a, p[2] / a)
-                    };
-                    let dr = r - k0;
-                    let dg = g - k1;
-                    let db = b - k2;
-                    if (dr * dr + dg * dg + db * db).sqrt() <= cutoff {
-                        *dst = 1;
-                    }
-                }
-            }
-        }
-        return Ok(out);
-    }
-    let mut d = zeros::<f32>(input.len())?;
-    for (y, (src_row, dst_row)) in input.chunks_exact(w).zip(d.chunks_exact_mut(w)).enumerate() {
-        if y % 32 == 0 {
-            checkpoint(cb)?;
-        }
-        for (p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
-            // AE supplies premultiplied RGB; the key is an unassociated color.
-            // Compare color independently of opacity, without changing the source.
-            // Hidden RGB at zero alpha must not affect neighboring blurred pixels.
-            // Non-finite 32fpc inputs (NaN/Inf/subnormal-alpha overflow) map to a
-            // finite non-matching ceiling so they cannot poison the Gaussian blur.
-            let a = p[3];
-            *dst = if a > 0. && a.is_finite() {
-                let (r, g, b) = if a == 1. {
-                    (p[0], p[1], p[2])
-                } else {
-                    (p[0] / a, p[1] / a, p[2] / a)
-                };
-                if r.is_finite() && g.is_finite() && b.is_finite() {
-                    let dr = r - k0;
-                    let dg = g - k1;
-                    let db = b - k2;
-                    let dist = (dr * dr + dg * dg + db * db).sqrt();
-                    if dist.is_finite() {
-                        dist.min(1.0e6)
-                    } else {
-                        2.0
-                    }
-                } else {
-                    2.0
-                }
-            } else if !a.is_finite() {
-                2.0
-            } else {
-                let dr = -k0;
-                let dg = -k1;
-                let db = -k2;
-                (dr * dr + dg * dg + db * db).sqrt()
-            };
-        }
-    }
-    // Separable Gaussian is equivalent to the square 2D kernel, with clamped edges.
-    // Radius remains in rendered pixels to match a shader texture-space radius.
-    let sigma = s.blur.max(0.001);
-    let mut kernel: Vec<f32> = (-radius..=radius)
-        .map(|x| (-(x * x) as f32 / (2. * sigma * sigma)).exp())
-        .collect();
-    let sum: f32 = kernel.iter().sum();
-    for k in &mut kernel {
-        *k /= sum;
-    }
-    let mut tmp = zeros::<f32>(d.len())?;
-    let r = radius as usize;
-    let mut padded = zeros::<f32>(w.checked_add(2 * r).ok_or(RenderError::Allocation)?)?;
-    for y in 0..h {
-        if y % 8 == 0 {
-            checkpoint(cb)?;
-        }
-        let row = &d[y * w..(y + 1) * w];
-        padded[..r].fill(row[0]);
-        padded[r..r + w].copy_from_slice(row);
-        padded[r + w..].fill(row[w - 1]);
-        let target = &mut tmp[y * w..(y + 1) * w];
-        // Keep the scalar kernel's accumulation order for each pixel while
-        // processing adjacent pixels together. No approximate blur or fast math.
-        for (k, weight) in kernel.iter().enumerate() {
-            for (dst, src) in target.iter_mut().zip(&padded[k..k + w]) {
-                *dst += src * weight;
-            }
-        }
-    }
-    for y in 0..h {
-        if y % 8 == 0 {
-            checkpoint(cb)?;
-        }
-        let target = &mut d[y * w..(y + 1) * w];
-        target.fill(0.);
-        for (k, weight) in kernel.iter().enumerate() {
-            let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
-            for (dst, src) in target.iter_mut().zip(&tmp[yy * w..(yy + 1) * w]) {
-                *dst += src * weight;
-            }
-        }
-    }
-    let mut out = Vec::new();
-    out.try_reserve_exact(input.len())
-        .map_err(|_| RenderError::Allocation)?;
-    out.extend(
-        d.iter()
-            .zip(input)
-            .map(|(v, p)| u8::from(*v <= cutoff && p[3] > 0. && p[3].is_finite())),
-    );
-    Ok(out)
 }
 /// Eight-connected components in scan order. At most 512 visible boxes.
 /// Quality sampling is an independent policy; the original CPU policy is unknown.
@@ -502,7 +374,12 @@ pub fn detect_min_area(
     let gw = w.div_ceil(step);
     let gh = h.div_ceil(step);
     let mut visited = zeros::<u8>(gw * gh)?;
-    let mut stack = Vec::new();
+    // One linear index per pending sample. Reserve fallibly even for a
+    // single dense region, where the flood stack can dominate frame memory.
+    let mut stack = Vec::<usize>::new();
+    stack
+        .try_reserve(256.min(gw * gh))
+        .map_err(|_| RenderError::Allocation)?;
     let mut boxes = Vec::new();
     for gy in 0..gh {
         checkpoint(cb)?;
@@ -529,10 +406,11 @@ pub fn detect_min_area(
                 continue;
             }
             visited[idx] = 1;
-            stack.push((gx, gy));
+            stack.push(idx);
             let (mut xmin, mut xmax, mut ymin, mut ymax) = (gx, gx, gy, gy);
             let mut count = 0usize;
-            while let Some((x, y)) = stack.pop() {
+            while let Some(pos) = stack.pop() {
+                let (x, y) = (pos % gw, pos / gw);
                 count += 1;
                 if count.is_multiple_of(4096) {
                     checkpoint(cb)?;
@@ -553,7 +431,10 @@ pub fn detect_min_area(
                             let i = ny + xx;
                             if visited[i] == 0 {
                                 visited[i] = 1;
-                                stack.push((xx, yy));
+                                if stack.len() == stack.capacity() {
+                                    stack.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+                                }
+                                stack.push(i);
                             }
                         }
                     }
@@ -580,7 +461,7 @@ struct Coverage {
     w: usize,
     h: usize,
     a: Vec<f32>,
-    dirty: Option<[usize; 4]>,
+    dirty: Vec<Option<(usize, usize)>>,
 }
 impl Coverage {
     fn new(w: usize, h: usize) -> Result<Self, RenderError> {
@@ -588,12 +469,12 @@ impl Coverage {
             w,
             h,
             a: zeros(w * h)?,
-            dirty: None,
+            dirty: zeros(h)?,
         })
     }
     fn clear(&mut self) {
-        if let Some([x0, y0, x1, y1]) = self.dirty.take() {
-            for y in y0..y1 {
+        for (y, span) in self.dirty.iter_mut().enumerate() {
+            if let Some((x0, x1)) = span.take() {
                 self.a[y * self.w + x0..y * self.w + x1].fill(0.);
             }
         }
@@ -607,17 +488,11 @@ impl Coverage {
             return;
         }
         let (ux0, uy0, ux1, uy1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
-        let bounds = [ux0, uy0, ux1, uy1];
-        self.dirty = Some(match self.dirty {
-            Some(old) => [
-                old[0].min(bounds[0]),
-                old[1].min(bounds[1]),
-                old[2].max(bounds[2]),
-                old[3].max(bounds[3]),
-            ],
-            None => bounds,
-        });
         for y in uy0..uy1 {
+            self.dirty[y] = Some(match self.dirty[y] {
+                Some((lo, hi)) => (lo.min(ux0), hi.max(ux1)),
+                None => (ux0, ux1),
+            });
             let fy = y as f32 + 0.5;
             let row = &mut self.a[y * self.w + ux0..y * self.w + ux1];
             for (dx, dst) in row.iter_mut().enumerate() {
@@ -701,11 +576,11 @@ impl Coverage {
         if opacity <= 0. || color[3] <= 0. {
             return;
         }
-        let Some([x0, y0, x1, y1]) = self.dirty else {
-            return;
-        };
         let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
-        for y in y0..y1 {
+        for (y, &span) in self.dirty.iter().enumerate() {
+            let Some((x0, x1)) = span else {
+                continue;
+            };
             let range = y * self.w + x0..y * self.w + x1;
             for (p, &cov) in out[range.clone()].iter_mut().zip(&self.a[range]) {
                 if cov <= 0. {
@@ -713,6 +588,9 @@ impl Coverage {
                 }
                 let a = (cov * ca * opacity).clamp(0., 1.);
                 let inv = 1. - a;
+                if a <= 0. {
+                    continue;
+                }
                 if inv <= 0. {
                     // Opaque coverage replaces non-finite 32fpc source pixels cleanly
                     // instead of producing Inf * 0.0 = NaN.
@@ -720,6 +598,10 @@ impl Coverage {
                     p[1] = cg;
                     p[2] = cb;
                     p[3] = 1.;
+                } else if p[3] == 0. {
+                    // Preserve untouched hidden RGB, but never reveal it through
+                    // a partially covered overlay on a transparent pixel.
+                    *p = [cr * a, cg * a, cb * a, a];
                 } else {
                     p[0] = cr * a + p[0] * inv;
                     p[1] = cg * a + p[1] * inv;
@@ -1130,13 +1012,41 @@ pub fn render_prepared(
     h: usize,
     s: &Settings,
     analysis: &crate::analysis::Analysis,
+    cb: impl FnMut() -> bool,
+) -> Result<Output, RenderError> {
+    render_buffer(std::borrow::Cow::Borrowed(input), w, h, s, analysis, cb)
+}
+
+/// Consume a private decoded frame after analysis. Never alias AE's input.
+pub fn render_prepared_owned(
+    input: Vec<Pixel>,
+    w: usize,
+    h: usize,
+    s: &Settings,
+    analysis: &crate::analysis::Analysis,
+    cb: impl FnMut() -> bool,
+) -> Result<Output, RenderError> {
+    render_buffer(std::borrow::Cow::Owned(input), w, h, s, analysis, cb)
+}
+
+fn render_buffer(
+    input: std::borrow::Cow<'_, [Pixel]>,
+    w: usize,
+    h: usize,
+    s: &Settings,
+    analysis: &crate::analysis::Analysis,
     mut cb: impl FnMut() -> bool,
 ) -> Result<Output, RenderError> {
     s.validate()?;
-    if w.checked_mul(h) != Some(input.len())
+    let count = analysis.detected.len();
+    if w == 0
+        || h == 0
+        || w.checked_mul(h) != Some(input.len())
         || analysis.dimensions != [w, h]
-        || analysis.detected.len() != analysis.stable.len()
-        || analysis.stable.len() != analysis.texts.len()
+        || count > 512
+        || count != analysis.stable.len()
+        || count != analysis.texts.len()
+        || !analysis.tracks.is_empty() && analysis.tracks.len() != count
         || analysis
             .mask
             .as_ref()
@@ -1145,28 +1055,56 @@ pub fn render_prepared(
     {
         return Err(RenderError::Dimensions);
     }
+    checkpoint(&mut cb)?;
     let stable = &analysis.stable;
     let boxes = if s.stabilization.enabled && s.stabilization.scope == 2 {
         stable.clone()
     } else {
         analysis.detected.clone()
     };
-    let mut out = Vec::new();
-    out.try_reserve_exact(input.len())
-        .map_err(|_| RenderError::Allocation)?;
+    // A borrowed preview builds its replacement directly. A private AE
+    // decode is overwritten in place. Both paths poll between bounded spans.
+    let mut out = match input {
+        std::borrow::Cow::Owned(v) => v,
+        std::borrow::Cow::Borrowed(src) => {
+            let mut v = Vec::new();
+            v.try_reserve_exact(src.len())
+                .map_err(|_| RenderError::Allocation)?;
+            if !s.alpha_layer && !s.show_mask {
+                v.extend_from_slice(src);
+            }
+            v
+        }
+    };
+    const BATCH: usize = 262_144;
     if s.alpha_layer {
-        out.resize(input.len(), [0.; 4]);
+        if out.is_empty() {
+            out.resize(w * h, [0.; 4]);
+        } else {
+            for part in out.chunks_mut(BATCH) {
+                checkpoint(&mut cb)?;
+                part.fill([0.; 4]);
+            }
+        }
     } else if s.show_mask {
-        let mask = analysis
-            .mask
-            .as_ref()
-            .expect("mask requested and validated");
-        out.extend(mask.iter().map(|&v| {
+        let mask = analysis.mask.as_ref().ok_or(RenderError::Dimensions)?;
+        let grayscale = |&v: &u8| {
             let v = f32::from(v);
             [v, v, v, 1.]
-        }));
-    } else {
-        out.extend_from_slice(input);
+        };
+        if out.is_empty() {
+            for part in mask.chunks(BATCH) {
+                checkpoint(&mut cb)?;
+                out.extend(part.iter().map(grayscale));
+            }
+        } else {
+            for (dst, src) in out.chunks_mut(BATCH).zip(mask.chunks(BATCH)) {
+                checkpoint(&mut cb)?;
+                for (pixel, v) in dst.iter_mut().zip(src) {
+                    *pixel = grayscale(v);
+                }
+            }
+        }
     }
     let draw_trails = s.motion.trails
         && s.motion.opacity > 0.

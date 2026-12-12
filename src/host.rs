@@ -1,9 +1,8 @@
 //! AE adapter: stable parameter names/IDs, row-stride-aware pixels, no scene edits.
 #![allow(clippy::drop_non_drop, clippy::question_mark)]
 use crate::core::{self, Settings};
-use crate::frame::{
-    WorldLayout, checked_world_layout, overlap_rect, row_byte_offset, with_checkin,
-};
+use crate::frame::{Bounds, preview_axis, with_checkin};
+use crate::pixels::{Format, InputPlan, PlanError, World, plan_input};
 use crate::{
     clipboard::{copy_report, read_text},
     controls::{self, Value},
@@ -19,114 +18,20 @@ use crate::{
     params::Params,
     presets::{self, LabelContent, Preset},
 };
-#[derive(Clone, Debug, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
-struct LabelData {
-    schema: u16,
-    text: String,
-}
-impl Default for LabelData {
-    fn default() -> Self {
-        Self {
-            schema: 1,
-            text: presets::factory().custom_text.clone(),
-        }
-    }
-}
-impl ae::ArbitraryData<LabelData> for LabelData {
-    fn interpolate(&self, other: &Self, t: f64) -> Self {
-        if t >= 1. { other.clone() } else { self.clone() }
-    }
-}
-#[derive(Clone, Debug, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
-struct TemplateData {
-    schema: u16,
-    text: String,
-}
-impl Default for TemplateData {
-    fn default() -> Self {
-        Self {
-            schema: 1,
-            text: crate::templates::DEFAULT.into(),
-        }
-    }
-}
-impl ae::ArbitraryData<TemplateData> for TemplateData {
-    fn interpolate(&self, other: &Self, t: f64) -> Self {
-        if t >= 1. { other.clone() } else { self.clone() }
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
-struct FontData {
-    family: String,
-}
-impl ae::ArbitraryData<FontData> for FontData {
-    fn interpolate(&self, other: &Self, t: f64) -> Self {
-        if t >= 1. { other.clone() } else { self.clone() }
-    }
-}
+mod arbitrary;
+use crate::host_value::{FontData, LabelData, TemplateData};
+use arbitrary::Pending;
 fn font_data(p: &ae::Parameters<Params>) -> Result<FontData, ae::Error> {
-    let param = p.get(Params::FontValue)?;
-    let data = param.as_arbitrary()?.value::<FontData>()?;
-    if !crate::typography::valid_family(&data.family) {
-        return Err(ae::Error::InvalidParms);
-    }
-    Ok(data.clone())
-}
-fn set_font_handle(
-    p: &mut ae::Parameters<Params>,
-    replacement: ae::Handle<FontData>,
-) -> Result<(), ae::Error> {
-    let mut param = p.get_mut(Params::FontValue)?;
-    let old = unsafe { param.as_mut().u.arb_d.value };
-    param.as_mut().u.arb_d.value = ae::Handle::into_raw(replacement);
-    param.set_value_changed();
-    if !old.is_null() {
-        drop(ae::Handle::<FontData>::from_raw(old, true)?);
-    }
-    Ok(())
+    arbitrary::get(p)
 }
 fn template_data(p: &ae::Parameters<Params>) -> Result<TemplateData, ae::Error> {
-    let param = p.get(Params::TemplateValue)?;
-    let arb = param.as_arbitrary()?;
-    let value = arb.value::<TemplateData>()?;
-    if value.schema != 1 {
-        return Err(ae::Error::InvalidParms);
-    }
-    Ok(value.clone())
-}
-fn set_template_handle(
-    p: &mut ae::Parameters<Params>,
-    replacement: ae::Handle<TemplateData>,
-) -> Result<(), ae::Error> {
-    let mut param = p.get_mut(Params::TemplateValue)?;
-    let old = unsafe { param.as_mut().u.arb_d.value };
-    param.as_mut().u.arb_d.value = ae::Handle::into_raw(replacement);
-    param.set_value_changed();
-    if !old.is_null() {
-        drop(ae::Handle::<TemplateData>::from_raw(old, true)?);
-    }
-    Ok(())
+    arbitrary::get(p)
 }
 fn label_data(p: &ae::Parameters<Params>) -> Result<LabelData, ae::Error> {
-    let param = p.get(Params::LabelValue)?;
-    let arb = param.as_arbitrary()?;
-    let lock = arb.value::<LabelData>()?;
-    if lock.schema != 1 {
-        return Err(ae::Error::InvalidParms);
-    }
-    Ok(lock.clone())
+    arbitrary::get(p)
 }
 fn replace_label(p: &mut ae::Parameters<Params>, data: LabelData) -> Result<(), ae::Error> {
-    // Allocate before changing the parameter, preserving the old text on failure.
-    let replacement = ae::Handle::new(data)?;
-    let mut param = p.get_mut(Params::LabelValue)?;
-    let old = unsafe { param.as_mut().u.arb_d.value };
-    param.as_mut().u.arb_d.value = ae::Handle::into_raw(replacement);
-    param.set_value_changed();
-    if !old.is_null() {
-        drop(ae::Handle::<LabelData>::from_raw(old, true)?);
-    }
-    Ok(())
+    Pending::new(data)?.apply(p)
 }
 #[derive(Default)]
 struct Plugin {
@@ -136,6 +41,9 @@ struct Plugin {
     nulls: Mutex<Option<std::sync::Arc<crate::win_nulls::Runner>>>,
 }
 ae::define_effect!(Plugin, (), Params);
+fn host_message(out: &mut ae::OutData, text: &str) {
+    crate::diagnostics::write_host_message(&mut out.as_mut().return_msg, text);
+}
 fn old_project_flags(changed: bool) -> ae::ParamFlag {
     if changed {
         ae::ParamFlag::USE_VALUE_FOR_OLD_PROJECTS
@@ -424,14 +332,15 @@ fn settings(
     cache: &Mutex<LabelCache>,
 ) -> Result<Settings, ae::Error> {
     let mut s = settings_values(p)?;
+    s.validate().map_err(|_| ae::Error::InvalidParms)?;
     // Text disabled or mask preview does not need a GDI mask.
-    if s.text && !s.show_mask && p.get(Params::LabelMode)?.as_popup()?.value() == 2 {
-        let text = label_data(p)?.text;
+    if s.text && !s.show_mask && s.label_mode == 1 {
+        let text = &s.custom_text;
         let mut cache = cache.lock().map_err(|_| ae::Error::BadCallbackParameter)?;
         s.custom_label = Some(
             cache
                 .get_or_try_insert_face(
-                    &text,
+                    text,
                     s.text_scale,
                     (s.typography.font as u32)
                         | (u32::from(s.typography.bold) << 2)
@@ -439,7 +348,7 @@ fn settings(
                     &s.typography.font_family,
                     || {
                         crate::win_text::rasterize_face(
-                            &text,
+                            text,
                             s.text_scale,
                             s.typography.font,
                             s.typography.bold,
@@ -451,12 +360,10 @@ fn settings(
                 .map_err(|_| ae::Error::InvalidParms)?,
         );
     }
-    let dx = i.downsample_x();
-    let dy = i.downsample_y();
-    if dx.den == 0 || dy.den == 0 || dx.num <= 0 || dy.num <= 0 {
+    if i.time_scale() == 0 {
         return Err(ae::Error::InvalidParms);
     }
-    s.scale = [dx.num as f32 / dx.den as f32, dy.num as f32 / dy.den as f32];
+    s.scale = preview(i)?.1;
     s.time = f64::from(i.current_time()) / f64::from(i.time_scale().max(1));
     s.time_step_sign = if i.time_step() < 0 { -1. } else { 1. };
     s.interval = (f64::from(i.time_step()) / f64::from(i.time_scale().max(1))).abs();
@@ -490,14 +397,14 @@ fn apply_preset(p: &mut ae::Parameters<Params>, preset: &Preset) -> Result<(), a
     }
     let font_replacement =
         if before.settings.typography.font_family != preset.settings.typography.font_family {
-            Some(ae::Handle::new(FontData {
+            Some(Pending::new(FontData {
                 family: preset.settings.typography.font_family.clone(),
             })?)
         } else {
             None
         };
     let template_replacement = if before.text_template != preset.text_template {
-        Some(ae::Handle::new(TemplateData {
+        Some(Pending::new(TemplateData {
             schema: 1,
             text: preset.text_template.clone(),
         })?)
@@ -514,10 +421,10 @@ fn apply_preset(p: &mut ae::Parameters<Params>, preset: &Preset) -> Result<(), a
         )?;
     }
     if let Some(replacement) = template_replacement {
-        set_template_handle(p, replacement)?;
+        replacement.apply(p)?;
     }
     if let Some(replacement) = font_replacement {
-        set_font_handle(p, replacement)?;
+        replacement.apply(p)?;
     }
     for (id, value) in controls::changed_values(&before, preset) {
         let mut param = p.get_mut(id)?;
@@ -573,210 +480,269 @@ fn hidden_legacy_button(
         ae::ParamUIFlags::INVISIBLE,
     )
 }
-// All temporal data belongs to this pre-render. No hidden sequence/history cache.
-struct HistoryRequest {
-    id: u32,
-    canvas: ae::Rect,
+impl InputPlan {
+    fn legacy(canvas: Bounds) -> Self {
+        Self {
+            id: 0,
+            canvas,
+            valid: canvas,
+            expected: None,
+        }
+    }
 }
 struct FramePlan {
     settings: Settings,
-    canvas: ae::Rect,
-    history: Vec<HistoryRequest>,
+    current: InputPlan,
+    result: Bounds,
+    history: Vec<InputPlan>,
 }
-fn base_canvas(i: ae::InData, s: &Settings) -> ae::Rect {
-    ae::Rect {
-        left: 0,
-        top: 0,
-        right: (i.width().max(0) as f32 * s.scale[0]).ceil() as i32,
-        bottom: (i.height().max(0) as f32 * s.scale[1]).ceil() as i32,
+
+// The SDK owns the plan, even when SmartRender is skipped. Do not take
+// ownership or create an exclusive borrow just to inspect the plan.
+unsafe extern "C" fn delete_plan(data: *mut std::ffi::c_void) {
+    if !data.is_null() {
+        // SAFETY: exactly one matching Box was transferred by publish_plan.
+        // FramePlan consists only of owned Rust data with no host destructors.
+        unsafe { drop(Box::from_raw(data.cast::<Option<FramePlan>>())) };
     }
 }
+fn publish_plan(extra: &mut ae::PreRenderExtra, plan: Option<FramePlan>) {
+    let data = Box::into_raw(Box::new(plan));
+    // SAFETY: the PreRender callback validated the writable output. Ownership
+    // passes to AE only on success, after every fallible checkout has finished.
+    unsafe {
+        (*extra.as_mut().output).pre_render_data = data.cast();
+        (*extra.as_mut().output).delete_pre_render_data_func = Some(delete_plan);
+    }
+}
+fn poll_abort(i: ae::InData) -> Result<(), ae::Error> {
+    // SAFETY: borrowed only during this command, invoked on the caller thread.
+    let code = unsafe {
+        let data = &*i.as_ptr();
+        data.inter.abort.ok_or(ae::Error::InvalidCallback)?(data.effect_ref)
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ae::Error::from(code))
+    }
+}
+
+impl From<ae::Rect> for Bounds {
+    fn from(r: ae::Rect) -> Self {
+        Self {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+}
+impl From<Bounds> for ae::Rect {
+    fn from(r: Bounds) -> Self {
+        Self {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+}
+
+fn preview(i: ae::InData) -> Result<(Bounds, [f32; 2]), ae::Error> {
+    let (x, y) = (i.downsample_x(), i.downsample_y());
+    let (w, sx) = preview_axis(i.width(), x.num, x.den).ok_or(ae::Error::InvalidParms)?;
+    let (h, sy) = preview_axis(i.height(), y.num, y.den).ok_or(ae::Error::InvalidParms)?;
+    Ok((
+        Bounds::from_size([0, 0], w, h).ok_or(ae::Error::InvalidParms)?,
+        [sx, sy],
+    ))
+}
+
 fn pre_render(
     p: &ae::Parameters<Params>,
     i: ae::InData,
     mut extra: ae::PreRenderExtra,
     cache: &Mutex<LabelCache>,
 ) -> Result<(), ae::Error> {
-    let mut s = settings(p, i, cache)?;
-    s.validate().map_err(|_| ae::Error::InvalidParms)?;
-    let cb = extra.callbacks();
+    let raw = extra.as_ref();
+    if raw.input.is_null() || raw.output.is_null() || raw.cb.is_null() {
+        return Err(ae::Error::BadCallbackParameter);
+    }
+    let depth = Format::from_depth(extra.bit_depth()).ok_or(ae::Error::BadCallbackParameter)?;
+    let (base, _) = preview(i)?;
+    if i.time_scale() == 0 {
+        return Err(ae::Error::InvalidParms);
+    }
+    // SAFETY: command-owned, non-null callback table for this PreRender only.
+    let checkout = unsafe { (*raw.cb).checkout_layer }.ok_or(ae::Error::InvalidCallback)?;
     let mut req = extra.output_request();
-    let output_request: ae::Rect = req.rect.into();
+    let request = Bounds::from(ae::Rect::from(req.rect));
+    // Detection is whole-frame even for alpha-only, field and tiny ROI requests.
+    // Inherit preserve_rgb_of_zero_alpha from AE for every dependency.
     req.channel_mask = ae::sys::PF_ChannelMask_ARGB as _;
-    req.rect = ae::Rect::empty().into();
-    let bounds = cb.checkout_layer(0, 0, &req, i.current_time(), i.time_step(), i.time_scale())?;
-    let mut canvas = base_canvas(i, &s);
-    let upstream: ae::Rect = bounds.max_result_rect.into();
-    if !upstream.is_empty() {
-        canvas.union(&upstream);
-    }
-    req.rect = canvas.into();
-    cb.checkout_layer(0, 1, &req, i.current_time(), i.time_step(), i.time_scale())?;
-    let mut history = Vec::new();
-    if crate::analysis::history_count(&s) > 0 {
-        for (n, time) in crate::temporal::sample_times(
-            i.current_time(),
-            i.time_step(),
-            crate::analysis::history_count(&s),
-        )
-        .into_iter()
-        .enumerate()
-        {
-            i.interact().abort()?;
-            let bounds_id = 2 + n as i32 * 2;
-            let pixel_id = bounds_id + 1;
-            req.rect = ae::Rect::empty().into();
-            let bounds =
-                cb.checkout_layer(0, bounds_id, &req, time, i.time_step(), i.time_scale())?;
-            let mut previous = base_canvas(i, &s);
-            let upstream: ae::Rect = bounds.max_result_rect.into();
-            if !upstream.is_empty() {
-                previous.union(&upstream);
-            }
-            req.rect = previous.into();
-            cb.checkout_layer(0, pixel_id, &req, time, i.time_step(), i.time_scale())?;
-            history.push(HistoryRequest {
-                id: pixel_id as u32,
-                canvas: previous,
-            });
+    req.field = ae::sys::PF_Field_FRAME;
+    let mut query = |id, time, rect: Bounds| -> Result<_, ae::Error> {
+        req.rect = ae::Rect::from(rect).into();
+        // SAFETY: zero is valid for this POD, including reserved fields that
+        // some hosts leave untouched. Only inspect the result after success.
+        let mut result: ae::sys::PF_CheckoutResult = unsafe { std::mem::zeroed() };
+        let code = unsafe {
+            checkout(
+                (*i.as_ptr()).effect_ref,
+                0,
+                id,
+                &req,
+                time,
+                i.time_step(),
+                i.time_scale(),
+                &mut result,
+            )
+        };
+        if code != 0 {
+            return Err(ae::Error::from(code));
         }
-    }
-    let result = ae::Rect {
-        left: canvas.left.max(output_request.left),
-        top: canvas.top.max(output_request.top),
-        right: canvas.right.min(output_request.right),
-        bottom: canvas.bottom.min(output_request.bottom),
+        Ok(result)
     };
-    extra.set_result_rect(if result.is_empty() {
-        ae::Rect::empty()
-    } else {
-        result
-    });
-    extra.set_max_result_rect(canvas);
-    s.origin = [canvas.left as f32, canvas.top as f32];
-    extra.set_pre_render_data(FramePlan {
-        settings: s,
-        canvas,
-        history,
-    });
+    let mut dependency = |slot, time| {
+        plan_input(slot, base, request, depth, |id, rect| {
+            let r = query(id, time, rect)?;
+            let bounds = if rect.is_empty() {
+                r.max_result_rect
+            } else {
+                r.result_rect
+            };
+            Ok(ae::Rect::from(bounds).into())
+        })
+        .map_err(|e| match e {
+            PlanError::Slot => ae::Error::InvalidParms,
+            PlanError::Dimensions => ae::Error::OutOfMemory,
+            PlanError::Host(e) => e,
+        })
+    };
+    let current = dependency(0, i.current_time())?;
+    let result = current.canvas.intersection(request);
+    extra.set_max_result_rect(current.canvas.into());
+    extra.set_result_rect(result.into());
+    if result.is_empty() {
+        // Bounds-only requests never acquire temporal frames or rasterize text.
+        publish_plan(&mut extra, None);
+        return Ok(());
+    }
+    let mut s = settings(p, i, cache)?;
+    s.origin = [current.canvas.left as f32, current.canvas.top as f32];
+    s.validate().map_err(|_| ae::Error::InvalidParms)?;
+    let mut history = Vec::new();
+    for (n, time) in crate::temporal::sample_times(
+        i.current_time(),
+        i.time_step(),
+        crate::analysis::history_count(&s),
+    )
+    .into_iter()
+    .enumerate()
+    {
+        poll_abort(i)?;
+        history.push(dependency(n + 1, time)?);
+    }
+    publish_plan(
+        &mut extra,
+        Some(FramePlan {
+            settings: s,
+            current,
+            result,
+            history,
+        }),
+    );
     Ok(())
 }
 
-fn world_layout(world: &ae::Layer, bpp: usize) -> Result<WorldLayout, ae::Error> {
-    let raw = unsafe { &*world.as_ptr() };
-    checked_world_layout(
+// The pinned layer.bit_depth() unwraps unknown world flags and may silently
+// fall back to 8. Use the SDK's raw format code and reject unknown/GPU layouts.
+fn world_format(i: ae::InData, layer: &ae::Layer) -> Result<Format, ae::Error> {
+    use ae::sys;
+    let suite = unsafe {
+        // SAFETY: the live AE context owns the basic suite and the SDK
+        // name/version below match the requested table for this scope.
+        crate::win_nulls::Lease::<sys::PF_WorldSuite2>::new(
+            i.pica_basic_suite_ptr(),
+            sys::kPFWorldSuite,
+            sys::kPFWorldSuiteVersion2 as i32,
+        )
+    }
+    .map_err(|_| ae::Error::InvalidCallback)?;
+    let mut code = sys::PF_PixelFormat_INVALID;
+    // SAFETY: WorldSuite2 is acquired for this command and the layer remains
+    // checked out throughout the synchronous call. The lease releases on error.
+    let result = unsafe {
+        (*suite.ptr)
+            .PF_GetPixelFormat
+            .ok_or(ae::Error::InvalidCallback)?(layer.as_ptr(), &mut code)
+    };
+    if result != 0 {
+        return Err(ae::Error::from(result));
+    }
+    match code {
+        sys::PF_PixelFormat_ARGB32 => Ok(Format::Argb8),
+        sys::PF_PixelFormat_ARGB64 => Ok(Format::Argb16),
+        sys::PF_PixelFormat_ARGB128 => Ok(Format::ArgbFloat),
+        _ => Err(ae::Error::BadCallbackParameter),
+    }
+}
+
+fn layer_rect(layer: &ae::Layer) -> Result<Bounds, ae::Error> {
+    // SAFETY: non-null Layer borrowed only within its checkout lifetime.
+    let raw = unsafe { &*layer.as_ptr() };
+    Bounds::from_size([raw.origin_x, raw.origin_y], raw.width, raw.height)
+        .ok_or(ae::Error::BadCallbackParameter)
+}
+fn native_world(layer: &ae::Layer, format: Format, origin: [i32; 2]) -> Result<World, ae::Error> {
+    // SAFETY: only copy the descriptor. Pixel access stays in the checkout scope.
+    let raw = unsafe { &*layer.as_ptr() };
+    World::new(
+        raw.data.cast(),
         raw.width,
         raw.height,
         raw.rowbytes as isize,
-        bpp,
-        raw.data.is_null(),
+        origin,
+        format,
     )
     .ok_or(ae::Error::BadCallbackParameter)
 }
 
-fn layer_rect(layer: &ae::Layer) -> Result<ae::Rect, ae::Error> {
-    let raw = unsafe { &*layer.as_ptr() };
-    if raw.width < 0 || raw.height < 0 {
-        return Err(ae::Error::BadCallbackParameter);
-    }
-    let origin = layer.origin();
-    Ok(ae::Rect {
-        left: origin.h,
-        top: origin.v,
-        right: origin
-            .h
-            .checked_add(raw.width)
-            .ok_or(ae::Error::InvalidParms)?,
-        bottom: origin
-            .v
-            .checked_add(raw.height)
-            .ok_or(ae::Error::InvalidParms)?,
-    })
-}
-
 fn read_pixels(
     i: ae::InData,
-    canvas: ae::Rect,
+    plan: InputPlan,
     input: Option<&ae::Layer>,
-    smart: bool,
 ) -> Result<(usize, usize, Vec<core::Pixel>), ae::Error> {
-    let w = usize::try_from(i64::from(canvas.right) - i64::from(canvas.left))
-        .map_err(|_| ae::Error::BadCallbackParameter)?;
-    let h = usize::try_from(i64::from(canvas.bottom) - i64::from(canvas.top))
-        .map_err(|_| ae::Error::BadCallbackParameter)?;
-    let depth = input.map_or(8, |world| world.bit_depth());
-    if ![8, 16, 32].contains(&depth) {
-        return Err(ae::Error::BadCallbackParameter);
-    }
-    let bpp = match depth {
-        32 => 16usize,
-        16 => 8,
-        _ => 4,
+    let [w, h] = plan.canvas.dimensions().ok_or(ae::Error::OutOfMemory)?;
+    let world = if let Some(layer) = input
+        && !plan.valid.is_empty()
+        && !layer_rect(layer)?.is_empty()
+    {
+        let format = world_format(i, layer)?;
+        if plan.expected.is_some_and(|expected| format != expected) {
+            return Err(ae::Error::BadCallbackParameter);
+        }
+        let origin = if plan.expected.is_some() {
+            [layer.origin().h, layer.origin().v]
+        } else {
+            [plan.canvas.left, plan.canvas.top]
+        };
+        Some(native_world(layer, format, origin)?)
+    } else {
+        None
     };
-    let count = w.checked_mul(h).ok_or(ae::Error::OutOfMemory)?;
+    poll_abort(i)?;
+    let count = w * h;
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(count)
         .map_err(|_| ae::Error::OutOfMemory)?;
     pixels.resize(count, [0.; 4]);
-    let origin = [canvas.left, canvas.top];
-    if let Some(world) = input {
-        let layout = world_layout(world, bpp)?;
-        let (ww, wh, stride) = (layout.width, layout.height, layout.stride);
-        if ww > 0 && wh > 0 {
-            let data = unsafe { world.data_ptr() };
-            let input_origin = if smart {
-                [world.origin().h, world.origin().v]
-            } else {
-                origin
-            };
-            if let Some(ov) = overlap_rect([w, h], origin, [ww, wh], input_origin) {
-                for dy in 0..ov.height {
-                    if dy % 16 == 0 {
-                        i.interact().abort()?;
-                    }
-                    let row_offset = row_byte_offset(ov.world_y + dy, stride)
-                        .ok_or(ae::Error::BadCallbackParameter)?;
-                    let src_row = unsafe { data.offset(row_offset) };
-                    let dst_start = (ov.canvas_y + dy) * w + ov.canvas_x;
-                    let dst_row = &mut pixels[dst_start..dst_start + ov.width];
-                    match depth {
-                        32 => {
-                            let base = unsafe { src_row.cast::<ae::PixelF32>().add(ov.world_x) };
-                            for (dx, dst) in dst_row.iter_mut().enumerate() {
-                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
-                                *dst = [p.red, p.green, p.blue, p.alpha];
-                            }
-                        }
-                        16 => {
-                            let k = 1. / 32768.;
-                            let base = unsafe { src_row.cast::<ae::Pixel16>().add(ov.world_x) };
-                            for (dx, dst) in dst_row.iter_mut().enumerate() {
-                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
-                                *dst = [
-                                    p.red as f32 * k,
-                                    p.green as f32 * k,
-                                    p.blue as f32 * k,
-                                    p.alpha as f32 * k,
-                                ];
-                            }
-                        }
-                        _ => {
-                            let k = 1. / 255.;
-                            let base = unsafe { src_row.cast::<ae::Pixel8>().add(ov.world_x) };
-                            for (dx, dst) in dst_row.iter_mut().enumerate() {
-                                let p = unsafe { std::ptr::read_unaligned(base.add(dx)) };
-                                *dst = [
-                                    p.red as f32 * k,
-                                    p.green as f32 * k,
-                                    p.blue as f32 * k,
-                                    p.alpha as f32 * k,
-                                ];
-                            }
-                        }
-                    }
-                }
-            }
+    if let Some(world) = world {
+        // SAFETY: the checkout remains live, and the fresh Vec is disjoint.
+        unsafe {
+            world.read_into(plan.valid, plan.canvas, &mut pixels, || poll_abort(i))?;
         }
     }
     Ok((w, h, pixels))
@@ -784,39 +750,26 @@ fn read_pixels(
 fn history_boxes(
     i: ae::InData,
     s: &Settings,
-    canvas: ae::Rect,
-    current: ae::Rect,
+    plan: InputPlan,
+    current: Bounds,
     input: Option<&ae::Layer>,
-    smart: bool,
 ) -> Result<Vec<core::Box2>, ae::Error> {
-    let (w, h, pixels) = read_pixels(i, canvas, input, smart)?;
-    if pixels.is_empty() {
+    let canvas = plan.canvas;
+    if input.is_none() || canvas.is_empty() || plan.valid.is_empty() {
         return Ok(Vec::new());
     }
-    let mut abort_error = None;
-    let mut abort = || match i.interact().abort() {
-        Ok(()) => true,
-        Err(e) => {
-            abort_error = Some(e);
-            false
-        }
-    };
-    let result = (|| {
-        let mask = core::mask(&pixels, w, h, s, &mut abort)?;
+    let (w, h, pixels) = read_pixels(i, plan, input)?;
+    let mut boxes = run_core(i, |poll| {
+        let mut check = || poll();
+        let mask = core::mask(&pixels, w, h, s, &mut check)?;
         core::detect_min_area(
             &mask,
             w,
             h,
             s.quality,
             s.min_region_area * s.scale[0] * s.scale[1],
-            &mut abort,
+            &mut check,
         )
-    })();
-    let mut boxes = result.map_err(|e| {
-        abort_error.unwrap_or(match e {
-            core::RenderError::Allocation => ae::Error::OutOfMemory,
-            _ => ae::Error::BadCallbackParameter,
-        })
     })?;
     let dx = (i64::from(canvas.left) - i64::from(current.left)) as f32;
     let dy = (i64::from(canvas.top) - i64::from(current.top)) as f32;
@@ -828,10 +781,60 @@ fn history_boxes(
     }
     Ok(boxes)
 }
+/// Parameter zero is checked out on the legacy render/export path. Checkin
+/// is permitted to invalidate the entire mutable record. The binding's
+/// checkin_param takes a shared reference and casts it to a writable pointer.
+fn with_input_layer<T>(
+    i: ae::InData,
+    time: i32,
+    step: i32,
+    process: impl FnOnce(Option<&ae::Layer>) -> Result<T, ae::Error>,
+) -> Result<T, ae::Error> {
+    use ae::sys;
+    // SAFETY: parameter storage and callback table live through both calls.
+    // Zeroing the POD also initializes all unused bytes before submission.
+    let mut param: sys::PF_ParamDef = unsafe { std::mem::zeroed() };
+    param.param_type = sys::PF_Param_RESERVED;
+    let data = unsafe { &*i.as_ptr() };
+    let checkout = data
+        .inter
+        .checkout_param
+        .ok_or(ae::Error::InvalidCallback)?;
+    let checkin = data.inter.checkin_param.ok_or(ae::Error::InvalidCallback)?;
+    let raw = std::ptr::from_mut(&mut param);
+    let status = unsafe { checkout(data.effect_ref, 0, time, step, i.time_scale(), raw) };
+    if status != 0 {
+        return Err(ae::Error::from(status));
+    }
+    with_checkin(
+        || {
+            // SAFETY: only inspect the checked-out layer arm before checkin.
+            if unsafe { (*raw).param_type } != sys::PF_Param_LAYER {
+                return Err(ae::Error::InvalidParms);
+            }
+            let ptr = unsafe { &raw mut (*raw).u.ld };
+            if unsafe { (*ptr).data.is_null() } {
+                return process(None);
+            }
+            let layer = ae::Layer::from_raw(ptr, i.as_ptr(), None);
+            process(Some(&layer))
+        },
+        || {
+            // SAFETY: process and its layer borrow have ended, including on unwind.
+            let code = unsafe { checkin(data.effect_ref, raw) };
+            if code == 0 {
+                Ok(())
+            } else {
+                Err(ae::Error::from(code))
+            }
+        },
+    )
+}
+
 fn legacy_history(
     i: ae::InData,
     s: &mut Settings,
-    current: ae::Rect,
+    current: Bounds,
     step: i32,
 ) -> Result<(), ae::Error> {
     if crate::analysis::history_count(s) == 0 {
@@ -840,22 +843,13 @@ fn legacy_history(
     for time in
         crate::temporal::sample_times(i.current_time(), step, crate::analysis::history_count(s))
     {
-        let param = i.interact().checkout_param(0, time, step, i.time_scale())?;
-        let boxes = with_checkin(
-            || {
-                if unsafe { param.u.ld.data }.is_null() {
-                    return Ok(Vec::new());
-                }
-                let layer = ae::Layer::from_raw(
-                    unsafe { &param.u.ld as *const _ as *mut _ },
-                    i.as_ptr(),
-                    None,
-                );
-                let previous = layer_rect(&layer)?;
-                history_boxes(i, s, previous, current, Some(&layer), true)
-            },
-            || i.interact().checkin_param(&param),
-        )?;
+        let boxes = with_input_layer(i, time, step, |input| {
+            let Some(layer) = input else {
+                return Ok(Vec::new());
+            };
+            let previous = layer_rect(layer)?;
+            history_boxes(i, s, InputPlan::legacy(previous), current, Some(layer))
+        })?;
         s.history.push(boxes);
     }
     Ok(())
@@ -881,7 +875,7 @@ fn prepare_template_labels(
     let mut bytes = 0usize;
     let mut labels = Vec::new();
     for text in analysis.texts.iter().take(s.typography.max_labels) {
-        i.interact().abort()?;
+        poll_abort(i)?;
         let label = {
             let mut cache = cache.lock().map_err(|_| ae::Error::BadCallbackParameter)?;
             cache
@@ -914,46 +908,91 @@ fn sample_export(
     p: &ae::Parameters<Params>,
     i: ae::InData,
 ) -> Result<crate::coordinate_export::Export, String> {
-    (||->Result<crate::coordinate_export::Export,ae::Error>{
-        if i.time_scale()==0{return Err(ae::Error::InvalidParms);}
-        let mut s=settings_values(p)?;
-        let dx=i.downsample_x();let dy=i.downsample_y();
-        if dx.den==0||dy.den==0||dx.num<=0||dy.num<=0{return Err(ae::Error::InvalidParms);}
-        s.scale=[dx.num as f32/dx.den as f32,dy.num as f32/dy.den as f32];
-        let mut step=i.time_step();if step==0{step=i.local_time_step();}
-        if step==0{
-            let pf=ae::aegp::suites::PFInterface::new()?;let layer=pf.effect_layer(i.effect_ref())?;
-            let layers=ae::aegp::suites::Layer::new()?;let comp=layers.layer_parent_comp(layer)?;
-            let fps=ae::aegp::suites::Comp::new()?.comp_framerate(comp)?;
-            let clock=i32::try_from(i.time_scale()).map_err(|_|ae::Error::InvalidParms)?;
-            let next=i.current_time().checked_add(clock).or_else(||i.current_time().checked_sub(clock)).ok_or(ae::Error::InvalidParms)?;
-            let a=pf.convert_effect_to_comp_time(i.effect_ref(),i.current_time(),i.time_scale())?;
-            let b=pf.convert_effect_to_comp_time(i.effect_ref(),next,i.time_scale())?;
-            if a.scale==0||b.scale==0{return Err(ae::Error::InvalidParms);}
-            let comp_delta=f64::from(b.value)/f64::from(b.scale)-f64::from(a.value)/f64::from(a.scale);
-            let source_delta=(f64::from(next)-f64::from(i.current_time()))/f64::from(i.time_scale());
-            step=crate::coordinate_export::derive_step(i.time_scale(),fps,source_delta,comp_delta).map_err(|_|ae::Error::InvalidParms)?;
+    let sample = || -> Result<crate::coordinate_export::Export, ae::Error> {
+        if i.time_scale() == 0 {
+            return Err(ae::Error::InvalidParms);
         }
-        s.time=f64::from(i.current_time())/f64::from(i.time_scale());s.interval=(f64::from(step)/f64::from(i.time_scale())).abs();s.frame=f64::from(i.current_time())/f64::from(step).abs();s.time_step_sign=if step<0{-1.}else{1.};
-        if s.export.recent{s.required_history=s.motion.frames;}
-        let param=i.interact().checkout_param(0,i.current_time(),step,i.time_scale())?;
-        let (canvas,detected)=with_checkin(||{
-            if unsafe{param.u.ld.data}.is_null(){return Err(ae::Error::InvalidParms);}
-            let layer=ae::Layer::from_raw(unsafe{&param.u.ld as *const _ as *mut _},i.as_ptr(),None);
-            let canvas=layer_rect(&layer)?;
-            s.origin=[canvas.left as f32,canvas.top as f32];
-            Ok((canvas,history_boxes(i,&s,canvas,canvas,Some(&layer),true)?))
-        },||i.interact().checkin_param(&param))?;
-        legacy_history(i,&mut s,canvas,step)?;
-        let dimensions=[(i64::from(canvas.right)-i64::from(canvas.left)) as usize,(i64::from(canvas.bottom)-i64::from(canvas.top)) as usize];
-        let analysis=crate::analysis::from_regions(detected,None,dimensions,&s,&mut||i.interact().abort().is_ok()).map_err(|_|ae::Error::BadCallbackParameter)?;
-        let mut data=crate::coordinate_export::build(&analysis,&s).map_err(|_|ae::Error::InvalidParms)?;
-        if let Ok(pf)=ae::aegp::suites::PFInterface::new(){for region in &mut data.regions{for sample in &mut region.samples{
-            let ticks=sample.time*f64::from(i.time_scale());if ticks.is_finite()&&ticks>=f64::from(i32::MIN)&&ticks<=f64::from(i32::MAX)&&let Ok(time)=pf.convert_effect_to_comp_time(i.effect_ref(),ticks.round() as i32,i.time_scale())&&time.scale>0{sample.comp_time=Some(f64::from(time.value)/f64::from(time.scale));}
-        }}}
+        let mut s = settings_values(p)?;
+        s.scale = preview(i)?.1;
+        let mut step = i.time_step();
+        if step == 0 {
+            step = i.local_time_step();
+        }
+        if step == 0 {
+            let pf = ae::aegp::suites::PFInterface::new()?;
+            let layer = pf.effect_layer(i.effect_ref())?;
+            let layers = ae::aegp::suites::Layer::new()?;
+            let comp = layers.layer_parent_comp(layer)?;
+            let fps = ae::aegp::suites::Comp::new()?.comp_framerate(comp)?;
+            let clock = i32::try_from(i.time_scale()).map_err(|_| ae::Error::InvalidParms)?;
+            let next = i
+                .current_time()
+                .checked_add(clock)
+                .or_else(|| i.current_time().checked_sub(clock))
+                .ok_or(ae::Error::InvalidParms)?;
+            let a =
+                pf.convert_effect_to_comp_time(i.effect_ref(), i.current_time(), i.time_scale())?;
+            let b = pf.convert_effect_to_comp_time(i.effect_ref(), next, i.time_scale())?;
+            if a.scale == 0 || b.scale == 0 {
+                return Err(ae::Error::InvalidParms);
+            }
+            let comp_delta =
+                f64::from(b.value) / f64::from(b.scale) - f64::from(a.value) / f64::from(a.scale);
+            let source_delta =
+                (f64::from(next) - f64::from(i.current_time())) / f64::from(i.time_scale());
+            step = crate::coordinate_export::derive_step(
+                i.time_scale(),
+                fps,
+                source_delta,
+                comp_delta,
+            )
+            .map_err(|_| ae::Error::InvalidParms)?;
+        }
+        s.time = f64::from(i.current_time()) / f64::from(i.time_scale());
+        s.interval = (f64::from(step) / f64::from(i.time_scale())).abs();
+        s.frame = f64::from(i.current_time()) / f64::from(step).abs();
+        s.time_step_sign = if step < 0 { -1. } else { 1. };
+        if s.export.recent {
+            s.required_history = s.motion.frames;
+        }
+        let (canvas, detected) = with_input_layer(i, i.current_time(), step, |input| {
+            let layer = input.ok_or(ae::Error::InvalidParms)?;
+            let canvas = layer_rect(layer)?;
+            s.origin = [canvas.left as f32, canvas.top as f32];
+            Ok((
+                canvas,
+                history_boxes(i, &s, InputPlan::legacy(canvas), canvas, Some(layer))?,
+            ))
+        })?;
+        legacy_history(i, &mut s, canvas, step)?;
+        let dimensions = canvas.dimensions().ok_or(ae::Error::OutOfMemory)?;
+        let analysis = run_core(i, |poll| {
+            crate::analysis::from_regions(detected, None, dimensions, &s, &mut || poll())
+        })?;
+        let mut data =
+            crate::coordinate_export::build(&analysis, &s).map_err(|_| ae::Error::InvalidParms)?;
+        if let Ok(pf) = ae::aegp::suites::PFInterface::new() {
+            for region in &mut data.regions {
+                for sample in &mut region.samples {
+                    let ticks = sample.time * f64::from(i.time_scale());
+                    if ticks.is_finite()
+                        && ticks >= f64::from(i32::MIN)
+                        && ticks <= f64::from(i32::MAX)
+                        && let Ok(time) = pf.convert_effect_to_comp_time(
+                            i.effect_ref(),
+                            ticks.round() as i32,
+                            i.time_scale(),
+                        )
+                        && time.scale > 0
+                    {
+                        sample.comp_time = Some(f64::from(time.value) / f64::from(time.scale));
+                    }
+                }
+            }
+        }
         Ok(data)
-
-    })().map_err(|e|format!("Could not sample coordinates: {e:?}. Keep the source layer enabled and use the matching composition."))
+    };
+    sample().map_err(|e|format!("Could not sample coordinates: {e:?}. Keep the source layer enabled and use the matching composition."))
 }
 fn create_nulls(
     p: &ae::Parameters<Params>,
@@ -1005,157 +1044,153 @@ fn export_current(
 fn render_worlds(
     i: ae::InData,
     s: &Settings,
-    canvas: ae::Rect,
+    plan: InputPlan,
+    request: Bounds,
     input: Option<&ae::Layer>,
     output: &mut ae::Layer,
-    smart: bool,
     cache: &Mutex<LabelCache>,
 ) -> Result<String, ae::Error> {
     let started = Instant::now();
-    let depth = output.bit_depth();
-    if ![8, 16, 32].contains(&depth) || input.is_some_and(|world| world.bit_depth() != depth) {
+    if layer_rect(output)?.is_empty() {
+        return Ok("Empty output world\r\n".into());
+    }
+    let format = world_format(i, output)?;
+    if plan.expected.is_some_and(|expected| expected != format) {
         return Err(ae::Error::BadCallbackParameter);
     }
-    let (w, h, pixels) = read_pixels(i, canvas, input, smart)?;
-    let count = pixels.len();
-    let origin = [canvas.left, canvas.top];
-    let rendered = if count == 0 {
-        None
+    let canvas = plan.canvas;
+    let origin = if plan.expected.is_some() {
+        [output.origin().h, output.origin().v]
     } else {
-        let convert = |e, abort: Option<ae::Error>| {
-            abort.unwrap_or(match e {
-                core::RenderError::Allocation => ae::Error::OutOfMemory,
-                _ => ae::Error::BadCallbackParameter,
-            })
-        };
-        let mut frame = s.clone();
-        let mut abort_error = None;
-        let analysis =
-            crate::analysis::analyze(&pixels, w, h, &frame, &mut || match i.interact().abort() {
-                Ok(()) => true,
-                Err(e) => {
-                    abort_error = Some(e);
-                    false
-                }
-            })
-            .map_err(|e| convert(e, abort_error))?;
-        prepare_template_labels(&mut frame, &analysis, cache, i)?;
-        abort_error = None;
-        Some(
-            core::render_prepared(&pixels, w, h, &frame, &analysis, || {
-                match i.interact().abort() {
-                    Ok(()) => true,
-                    Err(e) => {
-                        abort_error = Some(e);
-                        false
-                    }
-                }
-            })
-            .map_err(|e| convert(e, abort_error))?,
-        )
+        [canvas.left, canvas.top]
     };
-    let bpp = match depth {
-        32 => 16usize,
-        16 => 8,
-        _ => 4,
-    };
-    let out_layout = world_layout(output, bpp)?;
-    let (ow, oh, out_stride) = (out_layout.width, out_layout.height, out_layout.stride);
-    if ow > 0 && oh > 0 {
-        let out_data = unsafe { output.data_ptr_mut() };
-        let output_origin = if smart {
-            [output.origin().h, output.origin().v]
-        } else {
-            origin
-        };
-        let ov = rendered
-            .as_ref()
-            .and_then(|_| overlap_rect([w, h], origin, [ow, oh], output_origin));
-        for y in 0..oh {
-            if y % 16 == 0 {
-                i.interact().abort()?;
-            }
-            let row_offset =
-                row_byte_offset(y, out_stride).ok_or(ae::Error::BadCallbackParameter)?;
-            let dst_row = unsafe { out_data.offset(row_offset) };
-            let Some(ov) = ov.filter(|ov| y >= ov.world_y && y < ov.world_y + ov.height) else {
-                unsafe { std::ptr::write_bytes(dst_row, 0, ow * bpp) };
-                continue;
-            };
-            if ov.world_x > 0 {
-                unsafe { std::ptr::write_bytes(dst_row, 0, ov.world_x * bpp) };
-            }
-            let tail = ow - (ov.world_x + ov.width);
-            if tail > 0 {
-                unsafe {
-                    std::ptr::write_bytes(dst_row.add((ov.world_x + ov.width) * bpp), 0, tail * bpp)
-                };
-            }
-            let src_start = (ov.canvas_y + (y - ov.world_y)) * w + ov.canvas_x;
-            let src_row = &rendered.as_ref().expect("overlap implies rendered").pixels
-                [src_start..src_start + ov.width];
-            match depth {
-                32 => {
-                    let base = unsafe { dst_row.cast::<ae::PixelF32>().add(ov.world_x) };
-                    for (dx, &v) in src_row.iter().enumerate() {
-                        unsafe {
-                            std::ptr::write_unaligned(
-                                base.add(dx),
-                                ae::PixelF32 {
-                                    red: v[0],
-                                    green: v[1],
-                                    blue: v[2],
-                                    alpha: v[3],
-                                },
-                            );
-                        }
-                    }
-                }
-                16 => {
-                    let cv = |v: f32| (v.clamp(0., 1.) * 32768.).round() as u16;
-                    let base = unsafe { dst_row.cast::<ae::Pixel16>().add(ov.world_x) };
-                    for (dx, &v) in src_row.iter().enumerate() {
-                        unsafe {
-                            std::ptr::write_unaligned(
-                                base.add(dx),
-                                ae::Pixel16 {
-                                    red: cv(v[0]),
-                                    green: cv(v[1]),
-                                    blue: cv(v[2]),
-                                    alpha: cv(v[3]),
-                                },
-                            );
-                        }
-                    }
-                }
-                _ => {
-                    let cv = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-                    let base = unsafe { dst_row.cast::<ae::Pixel8>().add(ov.world_x) };
-                    for (dx, &v) in src_row.iter().enumerate() {
-                        unsafe {
-                            std::ptr::write_unaligned(
-                                base.add(dx),
-                                ae::Pixel8 {
-                                    red: cv(v[0]),
-                                    green: cv(v[1]),
-                                    blue: cv(v[2]),
-                                    alpha: cv(v[3]),
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-        }
+    let mut world = native_world(output, format, origin)?;
+    let roi = request.intersection(world.bounds());
+    if roi.is_empty() {
+        return Ok("Empty output intersection\r\n".into());
+    }
+    let (w, h, pixels) = read_pixels(i, plan, input)?;
+    let mut frame = s.clone();
+    let analysis = run_core(i, |poll| {
+        crate::analysis::analyze(&pixels, w, h, &frame, &mut || poll())
+    })?;
+    prepare_template_labels(&mut frame, &analysis, cache, i)?;
+    let rendered = run_core(i, |poll| {
+        core::render_prepared_owned(pixels, w, h, &frame, &analysis, poll)
+    })?;
+    // SAFETY: AE grants exclusive output access until return. Input pixels
+    // have already been copied. No pointer crosses a checkout/checkin pair.
+    unsafe {
+        world.write_from(roi, canvas, &rendered.pixels, || poll_abort(i))?;
     }
     Ok(format!(
-        "Frame: {w}x{h}, {depth} bpc\r\nOrigin: {}, {}\r\nRegions: {}\r\nCurrent frame draw: {} ms\r\nTemporal samples: {} (current detection settings)\r\n",
-        origin[0],
-        origin[1],
-        rendered.as_ref().map_or(0, |r| r.boxes.len()),
+        "{} CPU, {} bpc\r\nCanvas: {w}x{h} @ {}, {}\r\nOutput ROI: [{}, {}) x [{}, {})\r\nScale: {:.6} x {:.6}\r\nRegions: {}\r\nCurrent frame draw: {} ms\r\nTemporal samples: {} (current detection settings)\r\n",
+        if plan.expected.is_some() {
+            "SmartFX"
+        } else {
+            "Legacy"
+        },
+        format as i16,
+        canvas.left,
+        canvas.top,
+        roi.left,
+        roi.right,
+        roi.top,
+        roi.bottom,
+        s.scale[0],
+        s.scale[1],
+        rendered.boxes.len(),
         started.elapsed().as_millis(),
         s.history.len()
     ))
+}
+
+fn run_core<T>(
+    i: ae::InData,
+    process: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<T, core::RenderError>,
+) -> Result<T, ae::Error> {
+    let mut abort = None;
+    process(&mut || match poll_abort(i) {
+        Ok(()) => true,
+        Err(e) => {
+            abort = Some(e);
+            false
+        }
+    })
+    .map_err(|e| {
+        abort.unwrap_or(match e {
+            core::RenderError::Allocation => ae::Error::OutOfMemory,
+            core::RenderError::Cancelled => ae::Error::InterruptCancel,
+            core::RenderError::InvalidSettings => ae::Error::InvalidParms,
+            core::RenderError::Dimensions => ae::Error::BadCallbackParameter,
+        })
+    })
+}
+
+fn smart_render(
+    i: ae::InData,
+    extra: ae::SmartRenderExtra,
+    cache: &Mutex<LabelCache>,
+) -> Result<String, ae::Error> {
+    // SAFETY: command-owned descriptor, no access after selector returns.
+    let raw = unsafe { extra.as_ref().input.as_ref() }.ok_or(ae::Error::BadCallbackParameter)?;
+    let request = Bounds::from(ae::Rect::from(raw.output_request.rect));
+    if request.is_empty() {
+        return Ok("Bounds only\r\n".into());
+    }
+    // SAFETY: the pointer was created by publish_plan and remains owned
+    // by the host up to delete_plan, which runs after this callback.
+    let data = raw.pre_render_data.cast::<Option<FramePlan>>();
+    if data.is_null() || !data.is_aligned() {
+        return Err(ae::Error::BadCallbackParameter);
+    }
+    let plan = unsafe { &*data };
+    let Some(plan) = plan else {
+        return Ok("No pixels requested\r\n".into());
+    };
+    if Format::from_depth(raw.bitdepth) != plan.current.expected {
+        return Err(ae::Error::BadCallbackParameter);
+    }
+    let roi = plan.result.intersection(request);
+    if roi.is_empty() {
+        return Ok("No pixels requested\r\n".into());
+    }
+    // Validate the entire pair before acquiring any pixels. A missing
+    // checkin callback cannot be repaired after a successful checkout.
+    let callbacks = unsafe { extra.as_ref().cb.as_ref() }.ok_or(ae::Error::BadCallbackParameter)?;
+    if callbacks.checkout_layer_pixels.is_none()
+        || callbacks.checkin_layer_pixels.is_none()
+        || callbacks.checkout_output.is_none()
+    {
+        return Err(ae::Error::InvalidCallback);
+    }
+    let cb = extra.callbacks();
+    let mut s = plan.settings.clone();
+    for &previous in &plan.history {
+        poll_abort(i)?;
+        if previous.valid.is_empty() {
+            s.history.push(Vec::new());
+            continue;
+        }
+        let layer = cb.checkout_layer_pixels(previous.id)?;
+        let boxes = with_checkin(
+            || history_boxes(i, &s, previous, plan.current.canvas, layer.as_ref()),
+            || cb.checkin_layer_pixels(previous.id),
+        )?;
+        s.history.push(boxes);
+    }
+    poll_abort(i)?;
+    let id = plan.current.id;
+    let input = cb.checkout_layer_pixels(id)?;
+    with_checkin(
+        || match cb.checkout_output()? {
+            Some(mut world) => {
+                render_worlds(i, &s, plan.current, roi, input.as_ref(), &mut world, cache)
+            }
+            None => Ok("No output world requested\r\n".into()),
+        },
+        || cb.checkin_layer_pixels(id),
+    )
 }
 
 fn update_controls(p: &ae::Parameters<Params>, i: ae::InData) -> Result<(), ae::Error> {
@@ -1200,14 +1235,12 @@ impl Plugin {
                 if let Ok(mut last) = self.last.lock() {
                     *last = report;
                 }
-                if let Ok(mut error) = self.error.lock() {
-                    error.clear();
-                }
+                // Keep the last failure for support even if the next tile succeeds.
                 Ok(())
             }
             Err(error) => {
                 if let Ok(mut last) = self.error.lock() {
-                    *last = format!("src/host.rs render: {error:?}");
+                    *last = format!("Render: {error:?}");
                 }
                 Err(error)
             }
@@ -1215,13 +1248,8 @@ impl Plugin {
     }
 }
 
-impl AdobePluginGlobal for Plugin {
-    fn params_setup(
-        &self,
-        p: &mut ae::Parameters<Params>,
-        _: ae::InData,
-        _: ae::OutData,
-    ) -> Result<(), ae::Error> {
+impl Plugin {
+    fn register_params(p: &mut ae::Parameters<Params>) -> Result<(), ae::Error> {
         use Params::*;
         button(p, StyleEditor, "Appearance", "Open Style Studio...")?;
         p.add_group(BakeStart, BakeEnd, "Track Animation", false, |p| {
@@ -1309,38 +1337,11 @@ impl AdobePluginGlobal for Plugin {
                 ],
                 1,
             )?;
-            let mut value = ae::ArbitraryDef::setup(|_| {});
-            value.set_default(LabelData::default())?;
-            value.set_value(LabelData::default())?;
-            p.add_with_flags(
-                LabelValue,
-                "Saved Custom Text",
-                value,
-                ae::ParamFlag::CANNOT_TIME_VARY,
-                ae::ParamUIFlags::INVISIBLE,
-            )?;
+            arbitrary::register::<LabelData>(p, "Saved Custom Text")?;
             button(p, EditLabel, "Custom Text", "Edit Text...")?;
-            let mut template = ae::ArbitraryDef::setup(|_| {});
-            template.set_default(TemplateData::default())?;
-            template.set_value(TemplateData::default())?;
-            p.add_with_flags(
-                TemplateValue,
-                "Saved Template",
-                template,
-                ae::ParamFlag::CANNOT_TIME_VARY,
-                ae::ParamUIFlags::INVISIBLE,
-            )?;
+            arbitrary::register::<TemplateData>(p, "Saved Template")?;
             button(p, EditTemplate, "Text Template", "Edit Template...")?;
-            let mut font = ae::ArbitraryDef::setup(|_| {});
-            font.set_default(FontData::default())?;
-            font.set_value(FontData::default())?;
-            p.add_with_flags(
-                FontValue,
-                "Saved Font",
-                font,
-                ae::ParamFlag::CANNOT_TIME_VARY,
-                ae::ParamUIFlags::INVISIBLE,
-            )?;
+            arbitrary::register::<FontData>(p, "Saved Font")?;
             button(p, ChooseFont, "System Font", "Choose Installed Font...")?;
             check(p, SystemFont, "Use System Font for Data", false)?;
             color(p, TextColor, "Text Color", [255; 3])?;
@@ -1585,22 +1586,79 @@ impl AdobePluginGlobal for Plugin {
         )?;
         Ok(())
     }
+}
+impl AdobePluginGlobal for Plugin {
+    fn params_setup(
+        &self,
+        p: &mut ae::Parameters<Params>,
+        _: ae::InData,
+        _: ae::OutData,
+    ) -> Result<(), ae::Error> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::register_params(p)))
+            .unwrap_or(Err(ae::Error::InternalStructDamaged))
+    }
     fn handle_command(
+        &mut self,
+        cmd: ae::Command,
+        in_data: ae::InData,
+        out: ae::OutData,
+        p: &mut ae::Parameters<Params>,
+    ) -> Result<(), ae::Error> {
+        // The pinned entry macro converts caught panics to PF_Err_NONE.
+        // Return an actual failure for errors inside our selector boundary,
+        // never a partially rendered successful frame or raw panic text.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.command(cmd, in_data, out, p)
+        }))
+        .unwrap_or_else(|_| {
+            if let Ok(mut error) = self.error.lock() {
+                *error = "Internal selector failure".into();
+            }
+            Err(ae::Error::InternalStructDamaged)
+        })
+    }
+}
+impl Plugin {
+    fn command(
         &mut self,
         cmd: ae::Command,
         in_data: ae::InData,
         mut out: ae::OutData,
         p: &mut ae::Parameters<Params>,
     ) -> Result<(), ae::Error> {
+        // Parameters::type_at unwraps missing indices in after-effects 0.4.0.
+        if let ae::Command::UserChangedParam { param_index } = &cmd
+            && (*param_index == 0 || *param_index >= p.raw_params().len())
+        {
+            return Err(ae::Error::InvalidIndex);
+        }
         match cmd {
-            ae::Command::QueryDynamicFlags=>{
-                let mode=p.get(Params::LabelMode)?.as_popup()?.value();let visible=p.get(Params::Text)?.as_checkbox()?.value()&&p.get(Params::LabelOpacity)?.as_float_slider()?.value()>0.;
-                let timed=visible&&(mode==12||mode==11&&crate::templates::Template::parse(&template_data(p)?.text).map_err(|_|ae::Error::InvalidParms)?.needs_time);out.set_out_flag(ae::OutFlags::NonParamVary,timed);
+            ae::Command::QueryDynamicFlags => {
+                let mode = p.get(Params::LabelMode)?.as_popup()?.value();
+                let visible = p.get(Params::Text)?.as_checkbox()?.value()
+                    && p.get(Params::LabelOpacity)?.as_float_slider()?.value() > 0.;
+                let timed = visible
+                    && (mode == 12
+                        || mode == 11
+                            && crate::templates::Template::parse(&template_data(p)?.text)
+                                .map_err(|_| ae::Error::InvalidParms)?
+                                .needs_time);
+                out.set_out_flag(ae::OutFlags::NonParamVary, timed);
             }
-            ae::Command::UpdateParamsUi=>update_controls(p,in_data)?,
-            ae::Command::About=>out.set_return_msg(concat!("GlitchTrace ", env!("GLITCHTRACE_DISPLAY_VERSION"), "\rColor detection and procedural graphics.\rMade by Nasaat\rCPU SmartFX renderer; 8/16/32 bpc.\rNamed presets and common defaults. Host checks for this version are pending.")),
-            ae::Command::Render{in_layer,mut out_layer}=>{
-                let started=Instant::now();
+            ae::Command::UpdateParamsUi => update_controls(p, in_data)?,
+            ae::Command::About => host_message(
+                &mut out,
+                concat!(
+                    "GlitchTrace ",
+                    env!("GLITCHTRACE_DISPLAY_VERSION"),
+                    "\rColor detection and procedural graphics.\rMade by Nasaat\rCPU SmartFX renderer; 8/16/32 bpc.\rNamed presets and common defaults. Host checks for this version are pending."
+                ),
+            ),
+            ae::Command::Render {
+                in_layer,
+                mut out_layer,
+            } => {
+                let started = Instant::now();
                 let result = (|| {
                     let mut s = settings(p, in_data, &self.labels)?;
                     let raw_in = unsafe { &*in_layer.as_ptr() };
@@ -1612,89 +1670,220 @@ impl AdobePluginGlobal for Plugin {
                     {
                         return Err(ae::Error::BadCallbackParameter);
                     }
-                    let canvas = ae::Rect {left: 0, top: 0, right: raw_in.width, bottom: raw_in.height};
-                    legacy_history(in_data,&mut s,canvas,in_data.time_step())?;
-                    render_worlds(in_data, &s, canvas, Some(&in_layer), &mut out_layer, false,&self.labels)
+                    let canvas = Bounds::from_size([0, 0], raw_in.width, raw_in.height)
+                        .ok_or(ae::Error::BadCallbackParameter)?;
+                    legacy_history(in_data, &mut s, canvas, in_data.time_step())?;
+                    render_worlds(
+                        in_data,
+                        &s,
+                        InputPlan::legacy(canvas),
+                        canvas,
+                        Some(&in_layer),
+                        &mut out_layer,
+                        &self.labels,
+                    )
                 })();
-                self.record_render(result,started)?;
+                self.record_render(result, started)?;
             }
-            ae::Command::SmartPreRender{extra} => pre_render(p, in_data, extra, &self.labels)?,
-            ae::Command::SmartRender{extra} => {
-                let started=Instant::now();
-                let result = (|| {
-                    let plan = extra.pre_render_data::<FramePlan>().ok_or(ae::Error::BadCallbackParameter)?;
-                    let cb = extra.callbacks();
-                    let mut s=plan.settings.clone();
-                    for request in &plan.history {
-                        let previous=cb.checkout_layer_pixels(request.id)?;
-                        let boxes=with_checkin(||history_boxes(in_data,&s,request.canvas,plan.canvas,previous.as_ref(),true),||cb.checkin_layer_pixels(request.id))?;
-                        s.history.push(boxes);
+            ae::Command::SmartPreRender { extra } => {
+                if let Err(e) = pre_render(p, in_data, extra, &self.labels) {
+                    if let Ok(mut error) = self.error.lock() {
+                        *error = format!("SmartPreRender: {e:?}");
                     }
-                    let input = cb.checkout_layer_pixels(1)?;
-                    with_checkin(|| {
-                        let mut output = cb.checkout_output()?;
-                        match output.as_mut() {
-                            Some(world) => render_worlds(in_data, &s, plan.canvas, input.as_ref(), world, true,&self.labels),
-                            None => Ok("No output world requested\r\n".into()),
+                    return Err(e);
+                }
+            }
+            ae::Command::SmartRender { extra } => {
+                let started = Instant::now();
+                self.record_render(smart_render(in_data, extra, &self.labels), started)?;
+            }
+            ae::Command::ArbitraryCallback { extra } => arbitrary::dispatch(extra)?,
+            ae::Command::GlobalSetup => {
+                if let Ok(utility) = ae::aegp::suites::Utility::new()
+                    && let Ok(id) = utility.register_with_aegp("Nasaat GlitchTrace")
+                {
+                    match crate::win_nulls::Runner::register(in_data.pica_basic_suite_ptr(), id) {
+                        Ok(runner) => {
+                            if let Ok(mut stored) = self.nulls.lock() {
+                                *stored = Some(runner);
+                            }
                         }
-                    }, || cb.checkin_layer_pixels(1))
-                })();
-                self.record_render(result,started)?;
-            }
-            ae::Command::ArbitraryCallback{mut extra} => {
-                extra.dispatch::<LabelData, Params>(Params::LabelValue)?;
-                extra.dispatch::<TemplateData,Params>(Params::TemplateValue)?;
-                extra.dispatch::<FontData,Params>(Params::FontValue)?;
-            }
-            ae::Command::GlobalSetup=>{
-                if let Ok(utility)=ae::aegp::suites::Utility::new() && let Ok(id)=utility.register_with_aegp("Nasaat GlitchTrace"){
-                    match crate::win_nulls::Runner::register(in_data.pica_basic_suite_ptr(),id){Ok(runner)=>{if let Ok(mut stored)=self.nulls.lock(){*stored=Some(runner);}},Err(e)=>{if let Ok(mut error)=self.error.lock(){*error=e;}}}
+                        Err(e) => {
+                            if let Ok(mut error) = self.error.lock() {
+                                *error = e;
+                            }
+                        }
+                    }
                 }
             }
-            ae::Command::GlobalSetdown=>{if let Ok(stored)=self.nulls.lock() && let Some(runner)=stored.as_ref(){runner.stop();}}
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::ChooseFont=>{
-                let mut preset=snapshot(p)?;
-                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
-                let result=crate::win_font::choose(owner,&preset.settings.typography);
-                match result {Ok(Some((family,bold)))=>{preset.settings.typography.font_family=family;preset.settings.typography.bold=bold;preset.settings.typography.system_font=true;apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);},Ok(None)=>{},Err(e)=>{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
-            }
-            ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index),Params::LabelFont|Params::LabelBold)=>{
-                let mut preset=snapshot(p)?;preset.settings.typography.system_font=true;
-                if p.type_at(param_index)==Params::LabelFont{preset.settings.typography.font_family.clear();}
-                apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);
-            }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::StyleEditor=>{
-                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
-                match crate::win_style::edit(snapshot(p)?,owner){Ok(Some(preset))=>{apply_preset(p,&preset)?;out.set_out_flag(ae::OutFlags::ForceRerender,true);},Ok(None)=>{},Err(e)=>{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
-            }
-            ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index),Params::BakeNulls|Params::BakeExport)=>{
-                let runner=self.nulls.lock().map_err(|_|ae::Error::BadCallbackParameter)?.clone();
-                let result=runner.ok_or_else(||"AE idle analysis is unavailable".to_owned()).and_then(|runner|{
-                    let preset=snapshot(p).map_err(|e|format!("Read tracking settings: {e:?}"))?;
-                    let indices=[Params::KeyColor,Params::Threshold,Params::Blur,Params::Quality,Params::MinRegionArea].map(|id|p.index(id).map(|n|n as i32).ok_or("Detection parameter unavailable"));
-                    let mut mapped=[0;5];for (dest,value) in mapped.iter_mut().zip(indices){*dest=value?;}
-                    let destination=if p.type_at(param_index)==Params::BakeExport{crate::win_tracking::Destination::File}else{crate::win_tracking::Destination::Nulls};
-                    runner.submit_scan(crate::win_tracking::capture(in_data,runner.plugin_id(),preset,mapped,destination)?)
-                });
-                if let Err(e)=result{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
-            }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::CreateNulls=>{
-                let runner=self.nulls.lock().map_err(|_|ae::Error::BadCallbackParameter)?.clone();
-                let result=runner.ok_or_else(||"AE idle scripting is unavailable. Export JSX instead.".to_owned()).and_then(|runner|create_nulls(p,in_data,runner));
-                if let Err(e)=result{out.set_return_msg(&e);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
-            }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::EditTemplate=>{
-                let data=template_data(p)?;let scale=p.get(Params::TextScale)?.as_float_slider()?.value() as f32;
-                let owner=ae::aegp::suites::Utility::new().and_then(|u|u.main_hwnd()).unwrap_or(std::ptr::null_mut());
-                match crate::win_text::edit_template_owned(&data.text,scale,owner.cast()){
-                    Ok(Some(text))=>{set_template_handle(p,ae::Handle::new(TemplateData{schema:1,text})?)?;let mut mode=p.get_mut(Params::LabelMode)?;mode.as_popup_mut()?.set_value(11);mode.set_value_changed();out.set_out_flag(ae::OutFlags::ForceRerender,true);},
-                    Ok(None)=>{},Err(error)=>{out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
+            ae::Command::GlobalSetdown => {
+                if let Ok(stored) = self.nulls.lock()
+                    && let Some(runner) = stored.as_ref()
+                {
+                    runner.stop();
                 }
             }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::ExportCoordinates=>{
-                match export_current(p,in_data,&self.labels){Ok(Some(message))=>out.set_return_msg(&message),Ok(None)=>{},Err(error)=>{out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}}
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::ChooseFont =>
+            {
+                let mut preset = snapshot(p)?;
+                let owner = ae::aegp::suites::Utility::new()
+                    .and_then(|u| u.main_hwnd())
+                    .unwrap_or(std::ptr::null_mut());
+                let result = crate::win_font::choose(owner, &preset.settings.typography);
+                match result {
+                    Ok(Some((family, bold))) => {
+                        preset.settings.typography.font_family = family;
+                        preset.settings.typography.bold = bold;
+                        preset.settings.typography.system_font = true;
+                        apply_preset(p, &preset)?;
+                        out.set_out_flag(ae::OutFlags::ForceRerender, true);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        host_message(&mut out, &e);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
+                }
             }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::EditLabel=>{
+            ae::Command::UserChangedParam { param_index }
+                if matches!(
+                    p.type_at(param_index),
+                    Params::LabelFont | Params::LabelBold
+                ) =>
+            {
+                let mut preset = snapshot(p)?;
+                preset.settings.typography.system_font = true;
+                if p.type_at(param_index) == Params::LabelFont {
+                    preset.settings.typography.font_family.clear();
+                }
+                apply_preset(p, &preset)?;
+                out.set_out_flag(ae::OutFlags::ForceRerender, true);
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::StyleEditor =>
+            {
+                let owner = ae::aegp::suites::Utility::new()
+                    .and_then(|u| u.main_hwnd())
+                    .unwrap_or(std::ptr::null_mut());
+                match crate::win_style::edit(snapshot(p)?, owner) {
+                    Ok(Some(preset)) => {
+                        apply_preset(p, &preset)?;
+                        out.set_out_flag(ae::OutFlags::ForceRerender, true);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        host_message(&mut out, &e);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if matches!(
+                    p.type_at(param_index),
+                    Params::BakeNulls | Params::BakeExport
+                ) =>
+            {
+                let runner = self
+                    .nulls
+                    .lock()
+                    .map_err(|_| ae::Error::BadCallbackParameter)?
+                    .clone();
+                let result = runner
+                    .ok_or_else(|| "AE idle analysis is unavailable".to_owned())
+                    .and_then(|runner| {
+                        let preset =
+                            snapshot(p).map_err(|e| format!("Read tracking settings: {e:?}"))?;
+                        let indices = [
+                            Params::KeyColor,
+                            Params::Threshold,
+                            Params::Blur,
+                            Params::Quality,
+                            Params::MinRegionArea,
+                        ]
+                        .map(|id| {
+                            p.index(id)
+                                .map(|n| n as i32)
+                                .ok_or("Detection parameter unavailable")
+                        });
+                        let mut mapped = [0; 5];
+                        for (dest, value) in mapped.iter_mut().zip(indices) {
+                            *dest = value?;
+                        }
+                        let destination = if p.type_at(param_index) == Params::BakeExport {
+                            crate::win_tracking::Destination::File
+                        } else {
+                            crate::win_tracking::Destination::Nulls
+                        };
+                        runner.submit_scan(crate::win_tracking::capture(
+                            in_data,
+                            runner.plugin_id(),
+                            preset,
+                            mapped,
+                            destination,
+                        )?)
+                    });
+                if let Err(e) = result {
+                    host_message(&mut out, &e);
+                    out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::CreateNulls =>
+            {
+                let runner = self
+                    .nulls
+                    .lock()
+                    .map_err(|_| ae::Error::BadCallbackParameter)?
+                    .clone();
+                let result = runner
+                    .ok_or_else(|| {
+                        "AE idle scripting is unavailable. Export JSX instead.".to_owned()
+                    })
+                    .and_then(|runner| create_nulls(p, in_data, runner));
+                if let Err(e) = result {
+                    host_message(&mut out, &e);
+                    out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::EditTemplate =>
+            {
+                let data = template_data(p)?;
+                let scale = p.get(Params::TextScale)?.as_float_slider()?.value() as f32;
+                let owner = ae::aegp::suites::Utility::new()
+                    .and_then(|u| u.main_hwnd())
+                    .unwrap_or(std::ptr::null_mut());
+                match crate::win_text::edit_template_owned(&data.text, scale, owner.cast()) {
+                    Ok(Some(text)) => {
+                        Pending::new(TemplateData { schema: 1, text })?.apply(p)?;
+                        let mut mode = p.get_mut(Params::LabelMode)?;
+                        mode.as_popup_mut()?.set_value(11);
+                        mode.set_value_changed();
+                        out.set_out_flag(ae::OutFlags::ForceRerender, true);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        host_message(&mut out, &error);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::ExportCoordinates =>
+            {
+                match export_current(p, in_data, &self.labels) {
+                    Ok(Some(message)) => host_message(&mut out, &message),
+                    Ok(None) => {}
+                    Err(error) => {
+                        host_message(&mut out, &error);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::EditLabel =>
+            {
                 let data = label_data(p)?;
                 let current = settings_values(p)?;
                 let font_scale = current.text_scale;
@@ -1711,8 +1900,17 @@ impl AdobePluginGlobal for Plugin {
                     owner.cast(),
                 ) {
                     Ok(Some(text)) => {
-                        if let Err(error)=crate::win_text::rasterize_face(&text,font_scale,current.typography.font,current.typography.bold,current.typography.align,&current.typography.font_family){
-                            out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);return Ok(());
+                        if let Err(error) = crate::win_text::rasterize_face(
+                            &text,
+                            font_scale,
+                            current.typography.font,
+                            current.typography.bold,
+                            current.typography.align,
+                            &current.typography.font_family,
+                        ) {
+                            host_message(&mut out, &error);
+                            out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                            return Ok(());
                         }
                         replace_label(p, LabelData { schema: 1, text })?;
                         let mut mode = p.get_mut(Params::LabelMode)?;
@@ -1720,92 +1918,134 @@ impl AdobePluginGlobal for Plugin {
                         mode.set_value_changed();
                         out.set_out_flag(ae::OutFlags::ForceRerender, true);
                     }
-                    Ok(None) => {},
+                    Ok(None) => {}
                     Err(error) => {
-                        out.set_return_msg(&error);
+                        host_message(&mut out, &error);
                         out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
                     }
                 }
             }
-            ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index),Params::ManagePresets|Params::RestoreDefault|Params::PasteSettings)=>{
-                let action=p.type_at(param_index);
-                let result:Result<Option<Preset>,String>=(||{
-                    match action {
-                        Params::ManagePresets => {
-                            let owner = ae::aegp::suites::Utility::new()
-                                .and_then(|u| u.main_hwnd())
-                                .unwrap_or(std::ptr::null_mut());
-                            if owner.is_null() {
-                                crate::win_presets::manage(
-                                    snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
-                                )
-                            } else {
-                                crate::win_presets::manage_with_owner(
-                                    snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
-                                    owner.cast(),
-                                )
-                            }
-                        }
-                        Params::RestoreDefault=>Ok(Some(Preset::default())),
-                        Params::PasteSettings=>Ok(Some(Preset::from_json(read_text()?.as_bytes())?)),
-                        _=>unreachable!(),
-                    }
-                })();
-                match result {
-                    Ok(Some(preset))=>{
-                        apply_preset(p,&preset)?;
-                        out.set_out_flag(ae::OutFlags::ForceRerender,true);
-                    }
-                    Ok(None)=>{},
-                    Err(error)=>{out.set_return_msg(&error);out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);}
-                }
-            }
-            ae::Command::UserChangedParam{param_index} if matches!(p.type_at(param_index), Params::CopySettings | Params::SaveDefault | Params::ApplyDefault | Params::ClearDefault)=>{
+            ae::Command::UserChangedParam { param_index }
+                if matches!(
+                    p.type_at(param_index),
+                    Params::ManagePresets | Params::RestoreDefault | Params::PasteSettings
+                ) =>
+            {
                 let action = p.type_at(param_index);
-                let result: Result<String, String> = (|| {
-                    match action {
-                        Params::CopySettings => {
-                            let preset = snapshot(p).map_err(|e| format!("Read settings: {e:?}"))?;
-                            copy_report(&preset.to_json()?)?;
-                            Ok("Current settings copied, including custom text. Paste into a message or a text file.".into())
+                let result: Result<Option<Preset>, String> = (|| match action {
+                    Params::ManagePresets => {
+                        let owner = ae::aegp::suites::Utility::new()
+                            .and_then(|u| u.main_hwnd())
+                            .unwrap_or(std::ptr::null_mut());
+                        if owner.is_null() {
+                            crate::win_presets::manage(
+                                snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
+                            )
+                        } else {
+                            crate::win_presets::manage_with_owner(
+                                snapshot(p).map_err(|e| format!("Read current settings: {e:?}"))?,
+                                owner.cast(),
+                            )
                         }
-                        Params::SaveDefault => {
-                            let preset = snapshot(p).map_err(|e| format!("Read settings: {e:?}"))?;
-                            presets::save(&presets::default_path()?, &preset).map_err(|e| e.to_string())?;
-                            Ok("My Default saved for this Windows account. Use Apply My Default on any GlitchTrace instance. Factory Reset and existing projects retain their original defaults.".into())
-                        }
-                        Params::ApplyDefault => {
-                            let preset = presets::load(&presets::default_path()?).map_err(|e| e.to_string())?
-                                .ok_or("No My Default saved yet. Choose Save as My Default first.")?;
-                            apply_preset(p, &preset).map_err(|e| format!("Apply settings: {e:?}"))?;
-                            out.set_out_flag(ae::OutFlags::ForceRerender, true);
-                            Ok("My Default applied at the current time. Use Undo to revert; animated controls can receive a keyframe.".into())
-                        }
-                        Params::ClearDefault => {
-                            presets::clear(&presets::default_path()?).map_err(|e| e.to_string())?;
-                            Ok("My Default cleared. Current effect settings are unchanged; AE Reset restores the original factory settings.".into())
-                        }
-                        _ => unreachable!(),
                     }
+                    Params::RestoreDefault => Ok(Some(Preset::default())),
+                    Params::PasteSettings => Ok(Some(Preset::from_json(read_text()?.as_bytes())?)),
+                    _ => unreachable!(),
                 })();
                 match result {
-                    Ok(message) => out.set_return_msg(&message),
-                    Err(error) => { out.set_return_msg(&format!("Could not complete settings action: {error}")); out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true); }
+                    Ok(Some(preset)) => {
+                        apply_preset(p, &preset)?;
+                        out.set_out_flag(ae::OutFlags::ForceRerender, true);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        host_message(&mut out, &error);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
                 }
             }
-            ae::Command::UserChangedParam{param_index} if p.type_at(param_index)==Params::Diagnostics=>{
-                let last=self.last.lock().map(|v|v.clone()).unwrap_or_else(|_|"Render report unavailable\r\n".into());
-                let error=self.error.lock().map(|v|v.clone()).unwrap_or_else(|_|"Error report unavailable".into());
-                let action=self.nulls.lock().ok().and_then(|r|r.as_ref().map(|r|r.status())).unwrap_or_else(||"Null action unavailable".into());
-                let scripting=match ae::aegp::suites::Utility::new().and_then(|u|u.is_scripting_available()){
-                    Ok(true)=>"available".into(),
-                    Ok(false)=>"disabled in AE Preferences".into(),
-                    Err(e)=>format!("unavailable ({e:?})"),
+            ae::Command::UserChangedParam { param_index }
+                if matches!(
+                    p.type_at(param_index),
+                    Params::CopySettings
+                        | Params::SaveDefault
+                        | Params::ApplyDefault
+                        | Params::ClearDefault
+                ) =>
+            {
+                let action = p.type_at(param_index);
+                let result: Result<String, String> = (|| match action {
+                    Params::CopySettings => {
+                        let preset = snapshot(p).map_err(|e| format!("Read settings: {e:?}"))?;
+                        copy_report(&preset.to_json()?)?;
+                        Ok("Current settings copied, including custom text. Paste into a message or a text file.".into())
+                    }
+                    Params::SaveDefault => {
+                        let preset = snapshot(p).map_err(|e| format!("Read settings: {e:?}"))?;
+                        presets::save(&presets::default_path()?, &preset)
+                            .map_err(|e| e.to_string())?;
+                        Ok("My Default saved for this Windows account. Use Apply My Default on any GlitchTrace instance. Factory Reset and existing projects retain their original defaults.".into())
+                    }
+                    Params::ApplyDefault => {
+                        let preset = presets::load(&presets::default_path()?)
+                            .map_err(|e| e.to_string())?
+                            .ok_or("No My Default saved yet. Choose Save as My Default first.")?;
+                        apply_preset(p, &preset).map_err(|e| format!("Apply settings: {e:?}"))?;
+                        out.set_out_flag(ae::OutFlags::ForceRerender, true);
+                        Ok("My Default applied at the current time. Use Undo to revert; animated controls can receive a keyframe.".into())
+                    }
+                    Params::ClearDefault => {
+                        presets::clear(&presets::default_path()?).map_err(|e| e.to_string())?;
+                        Ok("My Default cleared. Current effect settings are unchanged; AE Reset restores the original factory settings.".into())
+                    }
+                    _ => unreachable!(),
+                })();
+                match result {
+                    Ok(message) => host_message(&mut out, &message),
+                    Err(error) => {
+                        host_message(
+                            &mut out,
+                            &format!("Could not complete settings action: {error}"),
+                        );
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
+                    }
+                }
+            }
+            ae::Command::UserChangedParam { param_index }
+                if p.type_at(param_index) == Params::Diagnostics =>
+            {
+                let last = self
+                    .last
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_else(|_| "Render report unavailable\r\n".into());
+                let error = self
+                    .error
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_else(|_| "Error report unavailable".into());
+                let action = self
+                    .nulls
+                    .lock()
+                    .ok()
+                    .and_then(|r| r.as_ref().map(|r| r.status()))
+                    .unwrap_or_else(|| "Null action unavailable".into());
+                let scripting = match ae::aegp::suites::Utility::new()
+                    .and_then(|u| u.is_scripting_available())
+                {
+                    Ok(true) => "available".into(),
+                    Ok(false) => "disabled in AE Preferences".into(),
+                    Err(e) => format!("unavailable ({e:?})"),
                 };
-                let profile=snapshot(p)
-                    .map(|snap|crate::diagnostics::summarize_instance_settings(&snap.settings,snap.label_content))
-                    .unwrap_or_else(|e|format!("unavailable ({e:?})"));
-                let report=crate::diagnostics::format_effect_report(
+                let profile = snapshot(p)
+                    .map(|snap| {
+                        crate::diagnostics::summarize_instance_settings(
+                            &snap.settings,
+                            snap.label_content,
+                        )
+                    })
+                    .unwrap_or_else(|e| format!("unavailable ({e:?})"));
+                let report = crate::diagnostics::format_effect_report(
                     env!("GLITCHTRACE_DISPLAY_VERSION"),
                     env!("GLITCHTRACE_BUILD_SHA"),
                     &format!("{:?}", in_data.application_id()),
@@ -1817,20 +2057,31 @@ impl AdobePluginGlobal for Plugin {
                     &error,
                 );
                 match copy_report(&report) {
-                    Ok(())=>out.set_return_msg("Diagnostic report copied. Paste it into the chat.\rFor Windows/GPU details run glitchtrace-diagnostics.exe from the plugin folder."),
-                    Err(e)=>{
-                        let saved=crate::diagnostics::save_fallback_report("effect",&report);
-                        let msg=match saved{
-                            Ok(path)=>format!("Clipboard busy ({e}); saved report to {}.\rRun glitchtrace-diagnostics.exe for GPU/AE install info.",crate::diagnostics::redact_user_paths(&path.display().to_string())),
-                            Err(write_err)=>format!("Could not copy or save diagnostic report: {e}; {write_err}.\rRun glitchtrace-diagnostics.exe from the plugin folder."),
+                    Ok(()) => host_message(
+                        &mut out,
+                        "Diagnostic report copied. Paste it into the chat.\rFor Windows/GPU details run glitchtrace-diagnostics.exe from the plugin folder.",
+                    ),
+                    Err(e) => {
+                        let saved = crate::diagnostics::save_fallback_report("effect", &report);
+                        let msg = match saved {
+                            Ok(path) => format!(
+                                "Clipboard busy ({e}); saved report to {}.\rRun glitchtrace-diagnostics.exe for GPU/AE install info.",
+                                crate::diagnostics::redact_user_paths(&path.display().to_string())
+                            ),
+                            Err(write_err) => format!(
+                                "Could not copy or save diagnostic report: {e}; {write_err}.\rRun glitchtrace-diagnostics.exe from the plugin folder."
+                            ),
                         };
-                        out.set_return_msg(&msg);
-                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage,true);
+                        host_message(&mut out, &msg);
+                        out.set_out_flag(ae::OutFlags::DisplayErrorMessage, true);
                     }
                 }
             }
-            _=>{}
+            _ => {}
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
