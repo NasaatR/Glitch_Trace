@@ -98,15 +98,37 @@ pub fn trace(
     }
     let mut tracks = current
         .iter()
-        .map(|b| Track { boxes: vec![*b] })
+        .map(|b| {
+            let mut boxes = Vec::with_capacity(history.len() + 1);
+            boxes.push(*b);
+            Track { boxes }
+        })
         .collect::<Vec<_>>();
     let mut active = vec![true; current.len()];
+    let limit = distance * distance;
+    let mut candidates = Vec::new();
+    let mut proposed = vec![None; current.len()];
+    let mut owners = Vec::new();
     for previous in history {
         if !cb() {
             return Err(RenderError::Cancelled);
         }
-        let mut proposed = vec![None; current.len()];
-        let mut owners = vec![None::<(usize, f32)>; previous.len()];
+        proposed.fill(None);
+        owners.clear();
+        owners.resize(previous.len(), None::<(usize, f32)>);
+        candidates.clear();
+        candidates.extend(
+            previous
+                .iter()
+                .enumerate()
+                .map(|(j, &p)| (p.center(), area(p), j)),
+        );
+        // Partition on the exact rounded x contribution. Sorting by x alone
+        // must never change the original source-index tie rule.
+        let indexed = current.len() >= 32 && previous.len() >= 32;
+        if indexed {
+            candidates.sort_unstable_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        }
         for (i, t) in tracks.iter().enumerate() {
             if i % 32 == 0 && !cb() {
                 return Err(RenderError::Cancelled);
@@ -120,14 +142,23 @@ pub fn trace(
                 .expect("a track starts at the current region");
             let c = b.center();
             let mut best = None;
-            for (j, p) in previous.iter().enumerate() {
-                let ratio = area(*p) / area(b);
-                if !(0.25..=4.).contains(&ratio) {
+            let extent = area(b);
+            let x2 = |x: f32| ((c[0] - x) / scale[0]).powi(2);
+            let start = if indexed {
+                candidates.partition_point(|(pc, _, _)| pc[0] < c[0] && x2(pc[0]) > limit)
+            } else {
+                0
+            };
+            for &(pc, size, j) in &candidates[start..] {
+                let dx = x2(pc[0]);
+                if indexed && pc[0] > c[0] && dx > limit {
+                    break;
+                }
+                if !(0.25..=4.).contains(&(size / extent)) {
                     continue;
                 }
-                let pc = p.center();
-                let d = ((c[0] - pc[0]) / scale[0]).powi(2) + ((c[1] - pc[1]) / scale[1]).powi(2);
-                if d <= distance * distance && best.is_none_or(|(_, cost)| d < cost) {
+                let d = dx + ((c[1] - pc[1]) / scale[1]).powi(2);
+                if d <= limit && best.is_none_or(|(old, cost)| d < cost || (d == cost && j < old)) {
                     best = Some((j, d));
                 }
             }
@@ -138,7 +169,7 @@ pub fn trace(
                 }
             }
         }
-        for (i, next) in proposed.into_iter().enumerate() {
+        for (i, next) in proposed.iter().copied().enumerate() {
             match next.filter(|j| owners[*j].is_some_and(|(owner, _)| owner == i)) {
                 Some(j) => tracks[i].boxes.push(previous[j]),
                 None => active[i] = false,

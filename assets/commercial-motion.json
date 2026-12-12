@@ -1,0 +1,648 @@
+{
+  "schema": 1,
+  "presets": [
+    {
+      "id": "gt-subpixel-chrome-trace",
+      "name": "Subpixel Chrome Trace",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 31,
+          "show_mask": false,
+          "blur": 0.5,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": true,
+          "border": [
+            0.8392157,
+            0.9333333,
+            1.0,
+            1.0
+          ],
+          "border_width": 0.75,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": true,
+          "gap_size": 0.64,
+          "text": false,
+          "text_color": [
+            0.8392157,
+            0.9333333,
+            1.0,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 4.0,
+          "markers": true,
+          "marker_type": 0,
+          "marker_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "marker_size": 4,
+          "marker_width": 0.8,
+          "connections": false,
+          "line_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "line_opacity": 1.0,
+          "line_width": 1.0,
+          "curvature": 0.5,
+          "dashed": true,
+          "dash": 10.0,
+          "gap": 5.0,
+          "arrows": false,
+          "arrow_size": 8.0,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": true,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.8,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 10,
+          "motion": {
+            "trails": true,
+            "frames": 8,
+            "width": 0.65,
+            "opacity": 0.74,
+            "fade": 1.35,
+            "style": 0,
+            "color": [
+              0.454902,
+              0.854902,
+              1.0,
+              1.0
+            ]
+          }
+        },
+        "label_content": "coordinates",
+        "custom_text": "LABEL"
+      }
+    },
+    {
+      "id": "gt-broadcast-clean-strobe",
+      "name": "Broadcast Clean Strobe",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 27,
+          "show_mask": false,
+          "blur": 1,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": true,
+          "border": [
+            0.9607843,
+            0.972549,
+            1.0,
+            1.0
+          ],
+          "border_width": 1.5,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": false,
+          "gap_size": 0.2,
+          "text": true,
+          "text_color": [
+            0.9607843,
+            0.972549,
+            1.0,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 4.0,
+          "markers": true,
+          "marker_type": 1,
+          "marker_color": [
+            1.0,
+            0.7764706,
+            0.3215686,
+            1.0
+          ],
+          "marker_size": 5,
+          "marker_width": 1.0,
+          "connections": false,
+          "line_color": [
+            1.0,
+            0.7764706,
+            0.3215686,
+            1.0
+          ],
+          "line_opacity": 1.0,
+          "line_width": 1.0,
+          "curvature": 0.5,
+          "dashed": true,
+          "dash": 10.0,
+          "gap": 5.0,
+          "arrows": false,
+          "arrow_size": 8.0,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": true,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.9,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 80,
+          "motion": {
+            "trails": true,
+            "frames": 4,
+            "width": 1.6,
+            "opacity": 0.9,
+            "fade": 0.85,
+            "style": 2,
+            "color": [
+              1.0,
+              0.945098,
+              0.8078431,
+              1.0
+            ]
+          }
+        },
+        "label_content": "region_index",
+        "custom_text": "LABEL"
+      }
+    },
+    {
+      "id": "gt-micro-luma-echo",
+      "name": "Micro-Luma Echo",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 18,
+          "show_mask": false,
+          "blur": 0.25,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": false,
+          "border": [
+            0.9529412,
+            0.9607843,
+            0.972549,
+            1.0
+          ],
+          "border_width": 1,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": true,
+          "gap_size": 0.2,
+          "text": false,
+          "text_color": [
+            0.9529412,
+            0.9607843,
+            0.972549,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 4.0,
+          "markers": true,
+          "marker_type": 0,
+          "marker_color": [
+            0.972549,
+            0.9803922,
+            0.9882353,
+            1.0
+          ],
+          "marker_size": 3,
+          "marker_width": 0.7,
+          "connections": false,
+          "line_color": [
+            0.972549,
+            0.9803922,
+            0.9882353,
+            1.0
+          ],
+          "line_opacity": 1.0,
+          "line_width": 1.0,
+          "curvature": 0.5,
+          "dashed": true,
+          "dash": 10.0,
+          "gap": 5.0,
+          "arrows": false,
+          "arrow_size": 8.0,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": true,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.8,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 4,
+          "motion": {
+            "trails": true,
+            "frames": 16,
+            "width": 0.85,
+            "opacity": 0.45,
+            "fade": 2.1,
+            "style": 2,
+            "color": [
+              0.8784314,
+              0.9215686,
+              0.9764706,
+              1.0
+            ]
+          }
+        },
+        "label_content": "coordinates",
+        "custom_text": "LABEL"
+      }
+    },
+    {
+      "id": "gt-kinetic-edge-wire",
+      "name": "Kinetic Edge Wire",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 48,
+          "show_mask": false,
+          "blur": 1.25,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": true,
+          "border": [
+            0.9215686,
+            1.0,
+            0.7294118,
+            1.0
+          ],
+          "border_width": 1,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": true,
+          "gap_size": 0.4,
+          "text": true,
+          "text_color": [
+            0.9215686,
+            1.0,
+            0.7294118,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 4.0,
+          "markers": true,
+          "marker_type": 2,
+          "marker_color": [
+            0.7333333,
+            1.0,
+            0.345098,
+            1.0
+          ],
+          "marker_size": 7,
+          "marker_width": 1.0,
+          "connections": true,
+          "line_color": [
+            0.7333333,
+            1.0,
+            0.345098,
+            1.0
+          ],
+          "line_opacity": 0.68,
+          "line_width": 1.0,
+          "curvature": 0.15,
+          "dashed": false,
+          "dash": 10.0,
+          "gap": 5.0,
+          "arrows": true,
+          "arrow_size": 4,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": true,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.8,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 42,
+          "motion": {
+            "trails": true,
+            "frames": 8,
+            "width": 1.1,
+            "opacity": 0.68,
+            "fade": 1.2,
+            "style": 0,
+            "color": [
+              0.5176471,
+              0.9764706,
+              0.8352941,
+              1.0
+            ]
+          }
+        },
+        "label_content": "speed",
+        "custom_text": "LABEL"
+      }
+    },
+    {
+      "id": "gt-anamorphic-scan-drift",
+      "name": "Anamorphic Scan Drift",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 34,
+          "show_mask": false,
+          "blur": 2,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": false,
+          "border": [
+            0.945098,
+            0.972549,
+            1.0,
+            1.0
+          ],
+          "border_width": 1,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": true,
+          "gap_size": 0.2,
+          "text": false,
+          "text_color": [
+            0.945098,
+            0.972549,
+            1.0,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 4.0,
+          "markers": true,
+          "marker_type": 2,
+          "marker_color": [
+            0.6509804,
+            0.7843137,
+            1.0,
+            1.0
+          ],
+          "marker_size": 9,
+          "marker_width": 1.0,
+          "connections": true,
+          "line_color": [
+            0.6509804,
+            0.7843137,
+            1.0,
+            1.0
+          ],
+          "line_opacity": 0.54,
+          "line_width": 1.0,
+          "curvature": 0,
+          "dashed": true,
+          "dash": 34,
+          "gap": 8,
+          "arrows": false,
+          "arrow_size": 8.0,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": true,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.8,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 55,
+          "motion": {
+            "trails": true,
+            "frames": 16,
+            "width": 1.25,
+            "opacity": 0.55,
+            "fade": 0.9,
+            "style": 1,
+            "color": [
+              0.5529412,
+              0.7176471,
+              1.0,
+              1.0
+            ]
+          },
+          "stabilization": {
+            "enabled": true,
+            "frames": 4,
+            "strength": 0.7,
+            "scope": 2,
+            "distance": 125
+          }
+        },
+        "label_content": "coordinates",
+        "custom_text": "LABEL"
+      }
+    },
+    {
+      "id": "gt-minimal-editorial-glitch",
+      "name": "Minimal Editorial Glitch",
+      "preset": {
+        "schema": 1,
+        "effect": "Nasaat GlitchTrace",
+        "version": "4.8.0",
+        "settings": {
+          "key": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "threshold": 25,
+          "show_mask": false,
+          "blur": 0.8,
+          "alpha_layer": false,
+          "quality": 0,
+          "boxes": true,
+          "border": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "border_width": 1,
+          "fill": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fill_opacity": 0.0,
+          "gaps": true,
+          "gap_size": 0.73,
+          "text": true,
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "text_scale": 1,
+          "text_offset": 5,
+          "markers": true,
+          "marker_type": 2,
+          "marker_color": [
+            1.0,
+            0.5372549,
+            0.4078431,
+            1.0
+          ],
+          "marker_size": 4,
+          "marker_width": 1.0,
+          "connections": false,
+          "line_color": [
+            1.0,
+            0.5372549,
+            0.4078431,
+            1.0
+          ],
+          "line_opacity": 1.0,
+          "line_width": 1.0,
+          "curvature": 0.5,
+          "dashed": true,
+          "dash": 10.0,
+          "gap": 5.0,
+          "arrows": false,
+          "arrow_size": 8.0,
+          "arrow_angle": 30.0,
+          "arrow_position": 0.5,
+          "arrow_filled": true,
+          "text_background": false,
+          "text_background_color": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "text_background_opacity": 0.8,
+          "text_padding": [
+            4.0,
+            3.0
+          ],
+          "text_radius": 2.0,
+          "min_region_area": 100,
+          "motion": {
+            "trails": true,
+            "frames": 2,
+            "width": 0.75,
+            "opacity": 0.6,
+            "fade": 1.6,
+            "style": 1,
+            "color": [
+              1.0,
+              0.6745098,
+              0.5490196,
+              1.0
+            ]
+          }
+        },
+        "label_content": "dimensions",
+        "custom_text": "LABEL"
+      }
+    }
+  ]
+}

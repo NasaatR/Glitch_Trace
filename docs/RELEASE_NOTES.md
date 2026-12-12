@@ -1,4 +1,8 @@
-# GlitchTrace v4.7.5
+# GlitchTrace v4.8 (4.8.0)
+
+Six read-only Motion presets, scanline component tracing, indexed temporal association, sparse graphics coverage and bounded UHD band dispatch. [Preset guide and benchmark instructions](MOTION_48.md). Existing settings, parameter IDs, installer identity and factory defaults are retained. The standalone build is unsigned. Windows installation, AE rendering and post-Null crash acceptance remain open.
+
+## Previous v4.7.5
 
 - **Documentation, Badges & Test Isolation (`README.md`, `tests/presets.rs`):** Added CI/version/platform/license badges, refined `README.md` feature/snapshot/shortcut tables, clarified Inno Setup **Windows 11 x64** (`MinVersion=10.0.22000`) vs manual `Portable.zip` `.aex` (**Windows 10/11 x64**) targets, documented offline preview rendering (`examples/render_fixture.rs`), and updated `tests/presets.rs` BOM roundtrip test to use the atomic `temp()` directory helper.
 - **Compatibility:** Preserved all 134 `Params` names/ordinals/disk IDs, 83 mapped settings, `assets/factory-default.json`, and Inno `AppId`. Previously issued `v4.6`–`v4.7.4` artifacts remain immutable.

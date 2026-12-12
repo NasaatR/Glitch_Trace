@@ -1,0 +1,17 @@
+Argb8 scalar decode 16.672 ms encode 124.891 ms hash 56f2e44aaccdfea3/bd254d03f0abcd4c
+Argb8 sse2 decode 13.377 ms encode 14.378 ms hash 56f2e44aaccdfea3/bd254d03f0abcd4c
+Argb8 dispatch decode 50.531 ms encode 15.189 ms hash 56f2e44aaccdfea3/bd254d03f0abcd4c
+Argb8 read_canvas preclear=true 21.014 ms
+Argb8 read_canvas preclear=false 13.238 ms
+Argb16 scalar decode 16.893 ms encode 125.996 ms hash 25656174ddd7c225/33db55b4887740c0
+Argb16 sse2 decode 17.482 ms encode 15.445 ms hash 25656174ddd7c225/33db55b4887740c0
+Argb16 dispatch decode 14.498 ms encode 14.639 ms hash 25656174ddd7c225/33db55b4887740c0
+Argb16 read_canvas preclear=true 26.346 ms
+Argb16 read_canvas preclear=false 17.487 ms
+ArgbFloat scalar decode 23.926 ms encode 17.581 ms hash a789165b84c0568f/6bdfd9a9887e3696
+ArgbFloat sse2 decode 25.452 ms encode 27.660 ms hash a789165b84c0568f/6bdfd9a9887e3696
+ArgbFloat dispatch decode 17.030 ms encode 17.121 ms hash a789165b84c0568f/6bdfd9a9887e3696
+ArgbFloat read_canvas preclear=true 28.809 ms
+ArgbFloat read_canvas preclear=false 23.299 ms
+test pixels::bench::full_frame_io ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 12.34s

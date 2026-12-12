@@ -1622,7 +1622,7 @@ pub unsafe fn draw_listbox_row(
     d: &DRAWITEMSTRUCT,
     title: &str,
     badge: Option<&str>,
-    accent_bar: bool,
+    is_default: bool,
 ) {
     unsafe {
         let selected = (d.itemState & ODS_SELECTED) != 0;
@@ -1630,17 +1630,19 @@ pub unsafe fn draw_listbox_row(
         let fill = if selected { BUTTON_HOVER } else { EDIT };
         with_double_buffer(d.hDC, d.rcItem, EDIT, |bdc, br| {
             fill_rect(bdc, br, fill);
-            if selected || accent_bar {
-                let bar = RECT {
-                    left: br.left,
-                    top: br.top + 3,
-                    right: br.left + 3,
-                    bottom: br.bottom - 3,
-                };
-                fill_rect(bdc, bar, if selected { ACCENT_BORDER } else { TEXT_MUTED });
-            }
             let badge_w = if let Some(b) = badge {
-                draw_badge_pill(bdc, br, b, PANEL, TEXT_MUTED)
+                let (bg, fg) = if disabled {
+                    (PANEL, TEXT_MUTED)
+                } else if is_default {
+                    (SUCCESS_BG, SUCCESS_TEXT)
+                } else if b == "Motion" {
+                    (0x193348, 0xa9dfff)
+                } else if b == "Look" {
+                    (0x352a46, 0xe2caff)
+                } else {
+                    (PANEL, TEXT_SECONDARY)
+                };
+                draw_badge_pill(bdc, br, b, bg, fg)
             } else {
                 8
             };
@@ -1654,7 +1656,13 @@ pub unsafe fn draw_listbox_row(
                 bdc,
                 text_rect,
                 title,
-                if disabled { TEXT_MUTED } else { TEXT_PRIMARY },
+                if disabled {
+                    TEXT_MUTED
+                } else if selected {
+                    ACCENT_GLOW
+                } else {
+                    TEXT_PRIMARY
+                },
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             if focus_visible(d.itemState) {

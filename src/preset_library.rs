@@ -37,6 +37,23 @@ impl Default for Library {
     }
 }
 
+/// Read-only, embedded in the binary. Never seeds or consumes personal slots.
+pub fn commercial_motion() -> &'static [NamedPreset] {
+    static PACK: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
+    &PACK
+        .get_or_init(|| {
+            let mut pack =
+                Library::from_pack_json(include_bytes!("../assets/commercial-motion.json"))
+                    .expect("bundled motion presets must validate");
+            for item in &mut pack.presets {
+                // Restore transient label modes through the same parser as clipboard import.
+                item.preset = Preset::from_json(item.preset.to_json().unwrap().as_bytes()).unwrap();
+            }
+            pack
+        })
+        .presets
+}
+
 fn checked_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty()

@@ -1,0 +1,39 @@
+{
+  "parser": "Acorn",
+  "version": "8.15.0",
+  "options": {
+    "ecmaVersion": 3,
+    "sourceType": "script",
+    "allowReserved": "never",
+    "locations": true
+  },
+  "selfTests": 7,
+  "results": [
+    {
+      "file": "assets/import-nulls.jsx",
+      "sha256": "ee9299f4a558fed4365f051d204f04cbd731dbb2a4402f4253e59a14ed99c054",
+      "status": "passed"
+    },
+    {
+      "file": "target/export-qa/coordinates.jsx",
+      "sha256": "6ce9f89d7a8766949ce7f837918726bd89efc7401345d0cd9de6bd162ff133b3",
+      "status": "passed"
+    },
+    {
+      "file": "target/export-qa/coordinates-direct.jsx",
+      "sha256": "cc7ee3d43f0b589bfe5d3b228122188ac0d42773b58387d09f8ea477177870af",
+      "status": "passed"
+    },
+    {
+      "file": "target/export-qa/range.jsx",
+      "sha256": "84d7095af7f4d6033ec5f0baf29e1a6e8573f0113fb1fdc76c8a8bb963661232",
+      "status": "passed"
+    },
+    {
+      "file": "target/export-qa/range-direct.jsx",
+      "sha256": "f0a912fd8f99a7b3fe128caa9ea10266e145026f38bf8e3eb7685a6893589b7f",
+      "status": "passed"
+    }
+  ],
+  "scope": "Conservative syntax only. Not ExtendScript builtin, AE API, expression-engine or runtime proof."
+}

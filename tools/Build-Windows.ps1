@@ -23,7 +23,7 @@ try {
     $resolve = @('--locked')
     if ($Offline) { $resolve += '--offline' }
     if (-not $env:GLITCHTRACE_BUILD_SHA) {
-        $sources = @('Cargo.toml','Cargo.lock','build.rs','.cargo/config.toml') + @(Get-ChildItem src,build_support -File -Recurse | ForEach-Object FullName)
+        $sources = @('Cargo.toml','Cargo.lock','build.rs','.cargo/config.toml') + @(Get-ChildItem src,build_support,assets -File -Recurse | ForEach-Object FullName)
         $hashes = ($sources | Get-FileHash -Algorithm SHA256 | ForEach-Object Hash) -join ''
         $digest = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($hashes))
         $id = ([BitConverter]::ToString($digest)).Replace('-','').ToLower().Substring(0,16)

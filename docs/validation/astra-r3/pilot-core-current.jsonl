@@ -1,0 +1,8 @@
+{"case":"1080p_sparse","width":1920,"height":1080,"blur":0,"repeats":7,"mask_median_ms":33.321,"render_median_ms":73.069,"regions":15,"output_hash":"ec4b117715335c8c","mask_hash":"2c693f6615101f65"}
+{"case":"1080p_blur8","width":1920,"height":1080,"blur":8,"repeats":7,"mask_median_ms":45.190,"render_median_ms":59.218,"regions":15,"output_hash":"54a5d636bb27c0c1","mask_hash":"e45645d6df3eeb23"}
+{"case":"4k_sparse","width":3840,"height":2160,"blur":0,"repeats":7,"mask_median_ms":20.781,"render_median_ms":246.486,"regions":15,"output_hash":"e22afdf51e5198e0","mask_hash":"a3477a0acf581c25"}
+{"case":"4k_blur8","width":3840,"height":2160,"blur":8,"repeats":7,"mask_median_ms":67.272,"render_median_ms":246.400,"regions":15,"output_hash":"00134a8bfece6dda","mask_hash":"da1b1d96e9211681"}
+{"case":"odd_mixed","width":1931,"height":1087,"blur":0,"repeats":7,"mask_median_ms":20.042,"render_median_ms":54.169,"regions":13,"output_hash":"60482366e6927992","mask_hash":"48f3d72f2e5e923c"}
+{"case":"odd_mixed_blur8","width":1931,"height":1087,"blur":8,"repeats":7,"mask_median_ms":16.066,"render_median_ms":64.052,"regions":12,"output_hash":"957b319431f0e4f8","mask_hash":"ac2ec94cad232698"}
+{"case":"edge_mixed_blur24","width":1031,"height":517,"blur":24,"repeats":7,"mask_median_ms":14.188,"render_median_ms":13.182,"regions":2,"output_hash":"6b9be68cb4326d71","mask_hash":"9ee0c5fc00f8376a"}
+{"case":"edge_mixed_blur100","width":519,"height":137,"blur":100,"repeats":7,"mask_median_ms":2.193,"render_median_ms":5.033,"regions":2,"output_hash":"44e1ee5ae4c96bd5","mask_hash":"ee0069d6ab2c209f"}

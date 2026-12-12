@@ -52,6 +52,7 @@ type H = *mut c_void;
 enum RowKind {
     Factory,
     TextLook(usize),
+    Motion(usize),
     User { id: String },
 }
 
@@ -198,6 +199,10 @@ impl State {
         };
         match row.kind {
             RowKind::Factory => Ok(Preset::default()),
+            RowKind::Motion(i) => preset_library::commercial_motion()
+                .get(i)
+                .map(|p| p.preset.clone())
+                .ok_or_else(|| "Invalid motion preset".into()),
             RowKind::TextLook(idx) => crate::text_looks::apply(&self.current, idx)
                 .ok_or_else(|| "Invalid text look".into()),
             RowKind::User { ref id } => self
@@ -232,6 +237,18 @@ impl State {
                 badge: f_badge,
                 is_default: f_def,
             });
+        }
+        for (i, entry) in preset_library::commercial_motion().iter().enumerate() {
+            let is_default = self.matches_default(&entry.preset);
+            let badge = if is_default { "Motion*" } else { "Motion" };
+            if matches(&entry.name, badge) {
+                out.push(Row {
+                    kind: RowKind::Motion(i),
+                    title: entry.name.clone(),
+                    badge,
+                    is_default,
+                });
+            }
         }
         for (i, &title) in crate::text_looks::NAMES.iter().enumerate() {
             if matches(title, "Look") {
@@ -945,7 +962,7 @@ pub(crate) fn manage_with_owner(current: Preset, owner: HWND) -> Result<Option<P
         .find(|p| crate::controls::same_values(&p.preset, &current))
         .map(|p| p.id.clone());
     let status = store.notice.clone().unwrap_or_else(|| {
-        "Ctrl+F Filter · Text Looks change text only · Built-ins are read-only.".into()
+        "Ctrl+F Filter · Motion applies a full preset · Look changes text only.".into()
     });
     let mut state = State {
         editor: Editor::new(store),

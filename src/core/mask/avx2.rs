@@ -27,7 +27,12 @@ pub(super) unsafe fn compute(
         // A direct comparison has no neighbors. Consecutive rows can share
         // a vector and a job, which also removes a separate tail per row.
         let batch = if pool.is_some() {
-            w.saturating_mul(256).min(1 << 20)
+            // Larger contiguous jobs amortize scoped dispatch on UHD frames.
+            if w >= 3072 {
+                1 << 21
+            } else {
+                w.saturating_mul(256).min(1 << 20)
+            }
         } else {
             w.saturating_mul(32).min(1 << 18)
         };
@@ -39,8 +44,9 @@ pub(super) unsafe fn compute(
             checkpoint(cb)?;
             if let Some(pool) = pool {
                 pool.install(|| {
-                    src.par_chunks(16_384)
-                        .zip_eq(dst.par_chunks_mut(16_384))
+                    let chunk = if w >= 3072 { 32_768 } else { 16_384 };
+                    src.par_chunks(chunk)
+                        .zip_eq(dst.par_chunks_mut(chunk))
                         .for_each(|(p, d)| {
                             // SAFETY: same runtime capability on all scoped workers.
                             unsafe { direct_row(p, d, key, cutoff) }
@@ -80,6 +86,19 @@ pub(super) unsafe fn compute(
     // growth by the amount of work between caller-thread cancellation polls.
     let budget = if pool.is_some() { 262_144 } else { 131_072 };
     let band = band.max((2 * radius).min(budget / w)).min(input.len() / w);
+    // Round down to evenly populated waves instead of leaving one worker
+    // with an entire final band. A larger band amortizes the overlapping
+    // halo at 4K/6K. Bound both scratch and work between caller polls.
+    let rows = input.len() / w;
+    let band = if workers > 1 && (3072..=16_384).contains(&w) && rows >= 512 {
+        let target = (524_288 / w)
+            .clamp(4, 128)
+            .min((4_194_304 / (w * radius)).max(band));
+        let waves = rows.div_ceil(workers * target);
+        rows.div_ceil(workers * waves)
+    } else {
+        band
+    };
     let tile = w.min(TILE);
     let per_band = (band + radius * 2) * tile;
     let mut scratch = zeros::<f32>(workers * per_band)?;

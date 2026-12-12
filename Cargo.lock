@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "glitchtrace"
-version = "4.7.5"
+version = "4.8.0"
 dependencies = [
  "after-effects",
  "bincode",

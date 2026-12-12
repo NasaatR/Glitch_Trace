@@ -374,12 +374,30 @@ pub fn detect_min_area(
     let gw = w.div_ceil(step);
     let gh = h.div_ceil(step);
     let mut visited = zeros::<u8>(gw * gh)?;
-    // One linear index per pending sample. Reserve fallibly even for a
-    // single dense region, where the flood stack can dominate frame memory.
-    let mut stack = Vec::<usize>::new();
-    stack
-        .try_reserve(256.min(gw * gh))
-        .map_err(|_| RenderError::Allocation)?;
+    // Visit maximal horizontal spans, never an entire stack of individual
+    // pixels. Claim each span on discovery so adjacent rows cannot queue
+    // the same run twice. The outer loop still determines component order.
+    let mut stack = Vec::<(usize, usize, usize)>::new();
+    let mut until_poll = 4096usize;
+    let claim = |visited: &mut [u8], x: usize, y: usize, cb: &mut _| -> Result<_, RenderError> {
+        let row = &m[y * step * w..];
+        let mut lo = x;
+        let mut hi = x + 1;
+        while lo > 0 && row[(lo - 1) * step] != 0 {
+            lo -= 1;
+            if (x - lo).is_multiple_of(4096) {
+                checkpoint(cb)?;
+            }
+        }
+        while hi < gw && row[hi * step] != 0 {
+            hi += 1;
+            if (hi - x).is_multiple_of(4096) {
+                checkpoint(cb)?;
+            }
+        }
+        visited[y * gw + lo..y * gw + hi].fill(1);
+        Ok((lo, hi, y))
+    };
     let mut boxes = Vec::new();
     for gy in 0..gh {
         checkpoint(cb)?;
@@ -405,42 +423,45 @@ pub fn detect_min_area(
                 gx += 1;
                 continue;
             }
-            visited[idx] = 1;
-            stack.push(idx);
+            let seed = claim(&mut visited, gx, gy, cb)?;
+            stack.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+            stack.push(seed);
             let (mut xmin, mut xmax, mut ymin, mut ymax) = (gx, gx, gy, gy);
             let mut count = 0usize;
-            while let Some(pos) = stack.pop() {
-                let (x, y) = (pos % gw, pos / gw);
-                count += 1;
-                if count.is_multiple_of(4096) {
+            gx = seed.1;
+            while let Some((lo, hi, y)) = stack.pop() {
+                count += hi - lo;
+                if hi - lo >= until_poll {
                     checkpoint(cb)?;
+                    until_poll = 4096;
+                } else {
+                    until_poll -= hi - lo;
                 }
-                xmin = xmin.min(x);
-                xmax = xmax.max(x);
+                xmin = xmin.min(lo);
+                xmax = xmax.max(hi - 1);
                 ymin = ymin.min(y);
                 ymax = ymax.max(y);
-                let y0 = y.saturating_sub(1);
-                let y1 = (y + 1).min(gh - 1);
-                let x0 = x.saturating_sub(1);
-                let x1 = (x + 1).min(gw - 1);
-                for yy in y0..=y1 {
-                    let ny = yy * gw;
-                    let nm = (yy * step) * w;
-                    for xx in x0..=x1 {
-                        if m[nm + xx * step] != 0 {
-                            let i = ny + xx;
-                            if visited[i] == 0 {
-                                visited[i] = 1;
-                                if stack.len() == stack.capacity() {
-                                    stack.try_reserve(1).map_err(|_| RenderError::Allocation)?;
-                                }
-                                stack.push(i);
-                            }
+                // One sample beyond each end preserves diagonal connectivity
+                // even at the last truncated preview cell.
+                for yy in [y.wrapping_sub(1), y + 1] {
+                    if yy >= gh {
+                        continue;
+                    }
+                    let row = &m[yy * step * w..];
+                    let mut x = lo.saturating_sub(1);
+                    let end = (hi + 1).min(gw);
+                    while x < end {
+                        if visited[yy * gw + x] != 0 || row[x * step] == 0 {
+                            x += 1;
+                            continue;
                         }
+                        let run = claim(&mut visited, x, yy, cb)?;
+                        stack.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+                        stack.push(run);
+                        x = run.1;
                     }
                 }
             }
-            gx += 1;
             if (count as f32 * (step * step) as f32) < min_area {
                 continue;
             }
@@ -463,11 +484,26 @@ pub fn detect_min_area(
 #[derive(Clone, Copy)]
 struct CoverageRow {
     base: usize,
-    dirty: Option<(usize, usize)>,
+    dirty: u64,
+}
+impl CoverageRow {
+    fn spans(self, block: usize, w: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let mut bits = self.dirty;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let first = bits.trailing_zeros();
+            let end = first + (bits >> first).trailing_ones();
+            bits &= u64::MAX.checked_shl(end).unwrap_or(0);
+            Some(first as usize * block..(end as usize * block).min(w))
+        })
+    }
 }
 struct Coverage {
     w: usize,
     h: usize,
+    block: usize,
     a: Vec<f32>,
     rows: Vec<Option<CoverageRow>>,
 }
@@ -480,14 +516,16 @@ impl Coverage {
             w,
             h,
             a,
+            block: w.div_ceil(64).max(16),
             rows: zeros(h)?,
         })
     }
     fn clear(&mut self) {
         for row in self.rows.iter_mut().flatten() {
-            if let Some((x0, x1)) = row.dirty.take() {
-                self.a[row.base + x0..row.base + x1].fill(0.);
+            for span in row.spans(self.block, self.w) {
+                self.a[row.base + span.start..row.base + span.end].fill(0.);
             }
+            row.dirty = 0;
         }
     }
     fn region(&mut self, b: Box2, mut f: impl FnMut(f32, f32) -> f32) {
@@ -499,18 +537,17 @@ impl Coverage {
             return;
         }
         let (ux0, uy0, ux1, uy1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+        let touched =
+            (u64::MAX << (ux0 / self.block)) & (u64::MAX >> (63 - (ux1 - 1) / self.block));
         for y in uy0..uy1 {
             let slot = self.rows[y].get_or_insert_with(|| {
                 let base = self.a.len();
                 // Each of h rows can grow a by w only once. The reservation
                 // above covers even a dense overlay, independent of draw order.
                 self.a.resize(base + self.w, 0.);
-                CoverageRow { base, dirty: None }
+                CoverageRow { base, dirty: 0 }
             });
-            slot.dirty = Some(match slot.dirty {
-                Some((lo, hi)) => (lo.min(ux0), hi.max(ux1)),
-                None => (ux0, ux1),
-            });
+            slot.dirty |= touched;
             let fy = y as f32 + 0.5;
             let row = &mut self.a[slot.base + ux0..slot.base + ux1];
             for (dx, dst) in row.iter_mut().enumerate() {
@@ -596,39 +633,39 @@ impl Coverage {
         }
         let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
         for (y, &slot) in self.rows.iter().enumerate() {
-            let Some(CoverageRow {
-                base,
-                dirty: Some((x0, x1)),
-            }) = slot
-            else {
+            let Some(row) = slot else {
                 continue;
             };
-            let range = y * self.w + x0..y * self.w + x1;
-            for (p, &cov) in out[range].iter_mut().zip(&self.a[base + x0..base + x1]) {
-                if cov <= 0. {
-                    continue;
-                }
-                let a = (cov * ca * opacity).clamp(0., 1.);
-                let inv = 1. - a;
-                if a <= 0. {
-                    continue;
-                }
-                if inv <= 0. {
-                    // Opaque coverage replaces non-finite 32fpc source pixels cleanly
-                    // instead of producing Inf * 0.0 = NaN.
-                    p[0] = cr;
-                    p[1] = cg;
-                    p[2] = cb;
-                    p[3] = 1.;
-                } else if p[3] == 0. {
-                    // Preserve untouched hidden RGB, but never reveal it through
-                    // a partially covered overlay on a transparent pixel.
-                    *p = [cr * a, cg * a, cb * a, a];
-                } else {
-                    p[0] = cr * a + p[0] * inv;
-                    p[1] = cg * a + p[1] * inv;
-                    p[2] = cb * a + p[2] * inv;
-                    p[3] = a + p[3] * inv;
+            let base = row.base;
+            for span in row.spans(self.block, self.w) {
+                let (x0, x1) = (span.start, span.end);
+                let range = y * self.w + x0..y * self.w + x1;
+                for (p, &cov) in out[range].iter_mut().zip(&self.a[base + x0..base + x1]) {
+                    if cov <= 0. {
+                        continue;
+                    }
+                    let a = (cov * ca * opacity).clamp(0., 1.);
+                    let inv = 1. - a;
+                    if a <= 0. {
+                        continue;
+                    }
+                    if inv <= 0. {
+                        // Opaque coverage replaces non-finite 32fpc source pixels cleanly
+                        // instead of producing Inf * 0.0 = NaN.
+                        p[0] = cr;
+                        p[1] = cg;
+                        p[2] = cb;
+                        p[3] = 1.;
+                    } else if p[3] == 0. {
+                        // Preserve untouched hidden RGB, but never reveal it through
+                        // a partially covered overlay on a transparent pixel.
+                        *p = [cr * a, cg * a, cb * a, a];
+                    } else {
+                        p[0] = cr * a + p[0] * inv;
+                        p[1] = cg * a + p[1] * inv;
+                        p[2] = cb * a + p[2] * inv;
+                        p[3] = a + p[3] * inv;
+                    }
                 }
             }
         }

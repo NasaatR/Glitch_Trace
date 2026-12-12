@@ -83,6 +83,7 @@ def main():
         'Text > Choose Installed Font sets any available Windows font for all readouts.\n'
         'Text > Edit Text opens the Unicode text editor.\n'
         'Settings and Diagnostics > Copy Current Settings copies a portable snapshot.\n'
+        'Manage Presets includes six Motion presets. See docs/MOTION_48.md.\n'
         'Manage Presets saves multiple named snapshots; Copy/Paste shares them.\n'
         'Restore GlitchTrace Default loads the supplied common white/40/Cross preset.\n'
         'The read-only GlitchTrace Default is also pinned in Manage Presets.\n'

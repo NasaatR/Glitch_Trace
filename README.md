@@ -1,14 +1,15 @@
 # GlitchTrace
 
 [![Windows validation](https://github.com/NasaatR/Glitch_Trace/actions/workflows/windows.yml/badge.svg)](https://github.com/NasaatR/Glitch_Trace/actions/workflows/windows.yml)
-![Version](https://img.shields.io/badge/version-v4.7.5-265E92)
+![Version](https://img.shields.io/badge/version-v4.8-265E92)
 ![Platform](https://img.shields.io/badge/Setup-Windows%2011%20x64-1b1b1b)
 ![Host](https://img.shields.io/badge/After%20Effects-25.6%20%2F%2026.x-1b1b1b)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1b1b1b)](LICENSE)
 
 Native After Effects CPU SmartFX plugin (`Effects > Nasaat > GlitchTrace`) that detects color regions and renders HUD bounding boxes, coordinate/template readouts, center markers, motion trails, curved connections, arrows, and full-range After Effects Null animations. Made by Nasaat.
 
-This tree includes the **Astra R1 source patch for v4.7.5**. The project keeps the issued effect identity, controls, factory preset and release numbers. Read `ASTRA_CHANGES.md` in the source root for the audit, performance measurements and remaining host checks. Use a fresh release number before distributing binaries built from the patch.
+Version **4.8.0** adds [six searchable Motion presets and a 4K/6K regression suite](docs/MOTION_48.md). The CPU renderer accelerates temporal matching and component tracing while preserving the original parameter mapping and factory defaults. Windows install and After Effects acceptance remain open.
+
 
 The Windows x64 target uses the SDK 25.6 bindings. **After Effects 2025, 2026 and 2027 require separate host testing**. Earlier release CI and LoadLibrary results apply only to the builds they tested. The reported crash after creating nine Nulls remains open. See [Host Checks](docs/HOST_CHECKS.md) and [Reference Analysis](docs/REFERENCE_ANALYSIS.md).
 
@@ -75,7 +76,7 @@ Exchange looks cleanly across comps, machines, or chats using **allowlisted sche
 
 Setup targets **Windows 11 x64** (`10.0.22000+`, `After Effects 25.6 / 26.x`); manual extraction of `GlitchTrace.aex` from `Portable.zip` also supports **Windows 10 x64**. No Rust, Git, or SDK is needed to install.
 
-1. Close After Effects and run `GlitchTrace_v4.7.5_Setup.exe` (or extract `GlitchTrace_v4.7.5_Portable.zip` and copy `GlitchTrace.aex` alongside `LICENSE` and `third-party-licenses` to `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`).
+1. Close After Effects and run `GlitchTrace_v4.8_Setup.exe` (or extract `GlitchTrace_v4.8_Portable.zip` and copy `GlitchTrace.aex` alongside `LICENSE` and `third-party-licenses` to `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`).
 2. Setup updates `Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\GlitchTrace`, retires older duplicate GlitchTrace copies, and preserves backups outside Adobe in `%ProgramData%\Nasaat\GlitchTrace\Recovery`.
 3. In AE, apply **Effects > Nasaat > GlitchTrace**, set **Key Color**, toggle **Show Mask** to tune **Threshold**, then disable **Show Mask**.
 4. For bug reports, click **Settings and Diagnostics > Copy Diagnostic Report** (auto-saves a fallback `.txt` if the clipboard is busy and reports AE scripting availability, active store health & duplicate `.aex` checks with redacted user paths) or run `glitchtrace-diagnostics.exe` (saves under `%LOCALAPPDATA%\GlitchTrace\Diagnostics`; zero telemetry or automatic uploads).
