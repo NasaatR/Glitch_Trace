@@ -108,3 +108,28 @@ fn blur_cancellation_is_honored_in_both_convolution_passes() {
         assert_eq!(calls, stop);
     }
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+    #[test]
+    fn seeded_mixed_alpha_images_match_the_independent_scalar_oracle(
+        w in 128usize..545, h in 1usize..22, mut seed in proptest::prelude::any::<u32>(),
+        blur_quarters in 1u32..45, threshold in 0u8..=100,
+    ) {
+        let s = Settings {
+            key: [0.125,0.875,0.25,1.],
+            threshold: threshold as f32,
+            blur: blur_quarters as f32 * 0.25,
+            ..Settings::legacy_v4()
+        };
+        let src: Vec<Pixel> = (0..w*h).map(|i| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let alpha = [1.,0.875,1.,0.5,0.25,0.,1.,0.125][(seed>>29) as usize];
+            let dx = ((i%w / 23 + i/w / 5)%4) as f32 * 0.125;
+            let noise = ((seed>>16)&255) as f32 / 1024. - 0.125;
+            [(0.125-dx)*alpha, (0.875+noise)*alpha, (0.25+dx)*alpha,alpha]
+        }).collect();
+        let actual = mask(&src,w,h,&s,&mut ||true).unwrap();
+        proptest::prop_assert_eq!(actual,scalar_mask(&src,w,h,&s));
+    }
+}

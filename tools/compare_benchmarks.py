@@ -24,8 +24,11 @@ def load(path):
             value = row[key]
             if type(value) is not int or value < (0 if key in ("regions", "blur") else 1):
                 raise ValueError(f"{name} invalid {key}")
-        if not re.fullmatch(r"[a-f0-9]{16}", str(row["output_hash"])):
-            raise ValueError(f"{name} invalid output hash")
+        for key in ("output_hash", "mask_hash"):
+            if key == "mask_hash" and key not in row:
+                continue
+            if type(row[key]) is not str or not re.fullmatch(r"[a-f0-9]{16}", row[key]):
+                raise ValueError(f"{name} invalid {key}")
         for key in TIMES:
             t = row[key]
             if type(t) not in (int, float) or not math.isfinite(t) or t <= 0:
@@ -43,6 +46,8 @@ def compare(before, after):
     for case, old in before.items():
         new = after[case]
         differences = [k for k in IDENTITY if old[k] != new[k]]
+        if old.get("mask_hash") != new.get("mask_hash"):
+            differences.append("mask_hash")
         if differences:
             raise ValueError(f"{case} mismatch in {', '.join(differences)}")
         changes = [f"{old[k]:.3f} -> {new[k]:.3f} ms ({old[k] / new[k]:.2f}x)" for k in TIMES]

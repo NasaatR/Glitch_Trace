@@ -35,6 +35,15 @@ class BuildChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compare(base, self.read_rows(bad))
 
+    def test_extended_runs_require_two_matching_mask_hashes(self):
+        row = dict(self.row, mask_hash="c9ee056a67b04858")
+        extended = self.read_rows(row)
+        self.assertTrue(compare(extended, extended))
+        for bad in (self.row, dict(row, mask_hash="1"*16), dict(row, mask_hash=None),
+                    dict(row, mask_hash=1234567890123456)):
+            with self.assertRaises(ValueError):
+                compare(extended, self.read_rows(bad))
+
     def test_invalid_times_duplicates_and_empty_files_are_rejected(self):
         for rows in [[], [self.row, self.row]] + [
             [dict(self.row, mask_median_ms=t)] for t in (0, -1, float("nan"), float("inf"))

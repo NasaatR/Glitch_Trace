@@ -4,6 +4,9 @@ use super::{Color, Pixel, RenderError, Settings, checkpoint, zeros};
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
 static BUSY: AtomicBool = AtomicBool::new(false);
 struct Permit;
 impl Drop for Permit {
@@ -145,7 +148,55 @@ fn add_tap(out: &mut [f32], src: &[f32], weight: f32) {
     }
 }
 
+fn gaussian(blur: f32, radius: usize) -> Vec<f32> {
+    let sigma = blur.max(0.001);
+    let r = radius as i32;
+    let mut kernel: Vec<f32> = (-r..=r)
+        .map(|x| (-(x * x) as f32 / (2. * sigma * sigma)).exp())
+        .collect();
+    let sum: f32 = kernel.iter().sum();
+    for k in &mut kernel {
+        *k /= sum;
+    }
+
+    kernel
+}
+
+#[inline]
+fn blur_distance(p: &Pixel, key: Color, black: f32) -> f32 {
+    if !p[3].is_finite() {
+        2.
+    } else if p[3] <= 0. {
+        black
+    } else {
+        let v = squared(p, key).sqrt();
+        if v.is_finite() { v.min(1.0e6) } else { 2. }
+    }
+}
+
 fn compute(
+    input: &[Pixel],
+    w: usize,
+    s: &Settings,
+    cb: &mut impl FnMut() -> bool,
+    pool: Option<&ThreadPool>,
+) -> Result<Vec<u8>, RenderError> {
+    #[cfg(target_arch = "x86_64")]
+    // Tall, very narrow images with a wide halo get better cancellation
+    // granularity from the original split passes.
+    if w >= 8
+        && (w >= 128 || s.blur <= 4. || input.len() <= 8 * w)
+        && is_x86_feature_detected!("avx2")
+    {
+        // SAFETY: runtime detection also checks OS support for YMM state.
+        // No AVX2 instruction is required by the baseline image.
+        return unsafe { avx2::compute(input, w, s, cb, pool) };
+    }
+    compute_baseline(input, w, s, cb, pool)
+}
+
+// Kept independent for non-AVX2 machines and exact comparison tests.
+fn compute_baseline(
     input: &[Pixel],
     w: usize,
     s: &Settings,
@@ -168,26 +219,10 @@ fn compute(
     let black = squared(&[0., 0., 0., 1.], key).sqrt().min(1.0e6);
     rows(&mut distances, w, 32, pool, cb, |y, dst| {
         for (d, p) in dst.iter_mut().zip(&input[y * w..(y + 1) * w]) {
-            *d = if !p[3].is_finite() {
-                2.
-            } else if p[3] <= 0. {
-                black
-            } else {
-                let v = squared(p, key).sqrt();
-                if v.is_finite() { v.min(1.0e6) } else { 2. }
-            };
+            *d = blur_distance(p, key, black);
         }
     })?;
-    let sigma = s.blur.max(0.001);
-    let r = radius as i32;
-    let mut kernel: Vec<f32> = (-r..=r)
-        .map(|x| (-(x * x) as f32 / (2. * sigma * sigma)).exp())
-        .collect();
-    let sum: f32 = kernel.iter().sum();
-    for k in &mut kernel {
-        *k /= sum;
-    }
-
+    let kernel = gaussian(s.blur, radius);
     let mut tmp = zeros::<f32>(input.len())?;
     rows(&mut tmp, w, 8, pool, cb, |y, dst| {
         let src = &distances[y * w..(y + 1) * w];

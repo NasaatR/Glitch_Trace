@@ -1,5 +1,15 @@
 # GlitchTrace project state
 
+## 2026-12-12 · Astra R2 integrated & Windows x64 MSVC verified (on v4.7.5)
+
+The supplied R2 archive (`cb9a974` base) has SHA-256 `e305e5bafd3efe374c7ab6eab99b5cdf0ba79fe136a6ae19accba16f18a0743f`. Release numbering (`4.7.5`), installer identity, 134 parameter identities, 83 settings and factory JSON remain unchanged, and issued `v4.6`–`v4.7.5` plus `v4.7.5-astra-r1` assets remain immutable. [The Round 2 report](ASTRA_CHANGES_R2.md) records the source recovery, exact pixel contract, performance, reproducible checks and open host gates.
+
+SmartFX, legacy, sampling and tracking now initialize only visible pixels and transparent margins (`pixels::read_canvas`). Decoded storage stays local to a single command (zero globals/TLS/host caches, nothing new for `GlobalSetdown`). The new x86-64 SSE2 and runtime-gated AVX2 conversions preserve exact integer ties-away rounding and float bits. Runtime AVX2 masks use ordered taps and bounded tile scratch. Graphics coverage initializes occupied rows on demand.
+
+Native Windows x64 MSVC (`rustc 1.100.1`, i9-14900KF) verification passed: **209/209 Rust tests** (+1 opt-in 4K I/O microbenchmark passed separately; 62 unit + 147 integration across 25 non-empty suites, preserving the Windows x64 `ProgramW6432` fix in `tests/diagnostics_cli.rs`), release `--lib` and `--test blur`, `cargo fmt`, `rustfmt installer/standalone.rs`, `cargo clippy --locked --all-targets -- -D warnings`, release MSVC `.aex` link + `verify_pe.py --version 4.7.5` + `check_windows_load.py` (`LoadLibraryW`/`FreeLibrary`), 7/7 Python build/handoff checks, 134-param compat check, 20 JSX Node contracts + Acorn 8.15.0 ES3, exact `render_fixture` PPM SHA-256 (`7c98ec64400a99dc9aa3fbd9111aca65252602a666768ebd33efe21eb436be4a`), 4K pixel SIMD + preclear microbenchmark (Argb8 encode `5.23x`, Argb16 encode `5.03x`, preclear elimination `1.77x`–`2.08x`, bit-exact hashes), and 6-round alternating paired R1→R2 `benchmark_core -- 7 --extended` (all 8 mask + output hashes and region counts bit-exact: `1080p_sparse` `1.06x`/`1.06x`, `1080p_blur8` `2.87x`/`1.51x`, `4k_sparse` `1.18x`/`1.09x`, `4k_blur8` `3.36x` mask / `1.51x` render, `odd_mixed` `1.37x`/`1.00x`, `odd_mixed_blur8` `2.71x`/`1.24x`, `edge_mixed_blur24` `1.76x`/`1.24x`, `edge_mixed_blur100` `2.05x`/`1.72x`).
+
+**Next action** — Run the [host acceptance matrix](docs/HOST_CHECKS.md) on a disposable Windows After Effects project (AE 25.6 / 26.x / 27.x), starting with the unresolved nine-Null crash, cancellation, and repeated unload/reload. No live After Effects execution is claimed. Assign a fresh version number before publishing a formal user release. No active owner. Ready for the next session.
+
 ## 2026-12-12 · Astra R1 integrated & Windows x64 MSVC verified (on v4.7.5)
 
 The supplied 191-file archive (`575f1f4`) is the base. This integration preserves release numbering (`4.7.5`), installer identity, 134 parameter identities, 83 settings and factory JSON unchanged. Issued `v4.6`–`v4.7.5` assets remain immutable. See [ASTRA_CHANGES.md](ASTRA_CHANGES.md) for the audit, performance data, reproducible commands and unresolved risks.

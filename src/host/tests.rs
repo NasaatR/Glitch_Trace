@@ -97,13 +97,21 @@ fn basic() -> sys::SPBasicSuite {
 struct Log {
     ids: [i32; 4],
     input: *mut sys::PF_EffectWorld,
+    previous: *mut sys::PF_EffectWorld,
+    abort_after_checkout: bool,
     output: *mut sys::PF_EffectWorld,
     expected: Option<Format>,
     output_error: i32,
     checkin_error: i32,
 }
-unsafe extern "C" fn keep(_: sys::PF_ProgPtr) -> i32 {
-    0
+unsafe extern "C" fn keep(ctx: sys::PF_ProgPtr) -> i32 {
+    // SAFETY: run() owns this callback context until SmartRender returns.
+    let log = unsafe { &*ctx.cast::<Log>() };
+    if log.abort_after_checkout && log.ids[0] != 0 {
+        sys::PF_Interrupt_CANCEL
+    } else {
+        0
+    }
 }
 unsafe extern "C" fn checkout(
     ctx: sys::PF_ProgPtr,
@@ -112,8 +120,9 @@ unsafe extern "C" fn checkout(
 ) -> i32 {
     // SAFETY: ctx and dst are supplied by run() and the binding for this call.
     unsafe {
-        (*ctx.cast::<Log>()).ids[0] = id;
-        dst.write((*ctx.cast::<Log>()).input);
+        let log = &mut *ctx.cast::<Log>();
+        log.ids[0] = id;
+        dst.write(if id == 4 { log.previous } else { log.input });
     }
     0
 }
@@ -141,6 +150,7 @@ fn run(log: &mut Log, depth: i16, missing_checkin: bool, empty: bool) -> Result<
     let mut api = basic();
     let expected = log.expected.unwrap_or(Format::Argb8);
     let tile = !log.output.is_null();
+    let history = !log.previous.is_null();
     data.pica_basicP = &mut api;
     data.effect_ref = std::ptr::from_mut(log).cast();
     data.inter.abort = Some(keep);
@@ -170,7 +180,16 @@ fn run(log: &mut Log, depth: i16, missing_checkin: bool, empty: bool) -> Result<
                 expected: Some(expected),
             },
             result: canvas,
-            history: vec![],
+            history: if history {
+                vec![InputPlan {
+                    id: 4,
+                    canvas,
+                    valid: canvas,
+                    expected: Some(expected),
+                }]
+            } else {
+                vec![]
+            },
         }),
     );
     let mut input: sys::PF_SmartRenderInput = unsafe { std::mem::zeroed() };
@@ -478,4 +497,48 @@ fn legacy_param_uses_a_writable_checked_record_and_preserves_the_first_error() {
     });
     assert!(matches!(status, Err(ae::Error::InterruptCancel)));
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn history_scratch_never_bleeds_into_missing_current_world_or_survives_cancellation() {
+    // An entirely opaque previous world followed by a missing current frame
+    // must write transparent black only inside the requested tile.
+    let mut previous_bytes = vec![255u8; 47 * 7];
+    let mut output_bytes = vec![0xabu8; 47 * 7];
+    let world = |p: *mut u8| {
+        let mut raw: sys::PF_EffectWorld = unsafe { std::mem::zeroed() };
+        raw.origin_x = -3;
+        raw.origin_y = 1;
+        raw.width = 11;
+        raw.height = 7;
+        raw.rowbytes = 47;
+        raw.data = p.cast();
+        raw
+    };
+    let mut previous = world(previous_bytes.as_mut_ptr());
+    let mut output = world(output_bytes.as_mut_ptr());
+    let mut abort = Log {
+        previous: &mut previous,
+        output: &mut output,
+        abort_after_checkout: true,
+        checkin_error: sys::PF_Err_INVALID_CALLBACK as _,
+        ..Default::default()
+    };
+    assert!(matches!(
+        run(&mut abort, 8, false, false),
+        Err(ae::Error::InterruptCancel)
+    ));
+    assert_eq!(abort.ids, [4, 0, 4, 1]);
+    let mut log = Log {
+        previous: &mut previous,
+        output: &mut output,
+        ..Default::default()
+    };
+    run(&mut log, 8, false, false).unwrap();
+    assert_eq!(log.ids, [2, 1, 2, 2]);
+    for (i, &byte) in output_bytes.iter().enumerate() {
+        let visible = (1..5).contains(&(i / 47)) && (4..32).contains(&(i % 47));
+        assert_eq!(byte, if visible { 0 } else { 0xab });
+    }
+    assert_eq!(SUITES.get(), 0);
 }

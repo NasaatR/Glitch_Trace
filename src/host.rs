@@ -2,7 +2,7 @@
 #![allow(clippy::drop_non_drop, clippy::question_mark)]
 use crate::core::{self, Settings};
 use crate::frame::{Bounds, preview_axis, with_checkin};
-use crate::pixels::{Format, InputPlan, PlanError, World, plan_input};
+use crate::pixels::{Format, InputPlan, PlanError, World, plan_input, read_canvas};
 use crate::{
     clipboard::{copy_report, read_text},
     controls::{self, Value},
@@ -713,8 +713,8 @@ fn read_pixels(
     i: ae::InData,
     plan: InputPlan,
     input: Option<&ae::Layer>,
-) -> Result<(usize, usize, Vec<core::Pixel>), ae::Error> {
-    let [w, h] = plan.canvas.dimensions().ok_or(ae::Error::OutOfMemory)?;
+    pixels: &mut Vec<core::Pixel>,
+) -> Result<[usize; 2], ae::Error> {
     let world = if let Some(layer) = input
         && !plan.valid.is_empty()
         && !layer_rect(layer)?.is_empty()
@@ -733,19 +733,18 @@ fn read_pixels(
         None
     };
     poll_abort(i)?;
-    let count = w * h;
-    let mut pixels = Vec::new();
-    pixels
-        .try_reserve_exact(count)
-        .map_err(|_| ae::Error::OutOfMemory)?;
-    pixels.resize(count, [0.; 4]);
-    if let Some(world) = world {
-        // SAFETY: the checkout remains live, and the fresh Vec is disjoint.
-        unsafe {
-            world.read_into(plan.valid, plan.canvas, &mut pixels, || poll_abort(i))?;
-        }
+    // SAFETY: the checkout remains live during decoding. Only Rust-owned
+    // storage is shared between successive samples in this one selector.
+    unsafe {
+        read_canvas(
+            world.as_ref(),
+            plan.valid,
+            plan.canvas,
+            pixels,
+            || ae::Error::OutOfMemory,
+            || poll_abort(i),
+        )
     }
-    Ok((w, h, pixels))
 }
 fn history_boxes(
     i: ae::InData,
@@ -753,15 +752,16 @@ fn history_boxes(
     plan: InputPlan,
     current: Bounds,
     input: Option<&ae::Layer>,
+    pixels: &mut Vec<core::Pixel>,
 ) -> Result<Vec<core::Box2>, ae::Error> {
     let canvas = plan.canvas;
     if input.is_none() || canvas.is_empty() || plan.valid.is_empty() {
         return Ok(Vec::new());
     }
-    let (w, h, pixels) = read_pixels(i, plan, input)?;
+    let [w, h] = read_pixels(i, plan, input, pixels)?;
     let mut boxes = run_core(i, |poll| {
         let mut check = || poll();
-        let mask = core::mask(&pixels, w, h, s, &mut check)?;
+        let mask = core::mask(pixels, w, h, s, &mut check)?;
         core::detect_min_area(
             &mask,
             w,
@@ -836,6 +836,7 @@ fn legacy_history(
     s: &mut Settings,
     current: Bounds,
     step: i32,
+    pixels: &mut Vec<core::Pixel>,
 ) -> Result<(), ae::Error> {
     if crate::analysis::history_count(s) == 0 {
         return Ok(());
@@ -848,7 +849,14 @@ fn legacy_history(
                 return Ok(Vec::new());
             };
             let previous = layer_rect(layer)?;
-            history_boxes(i, s, InputPlan::legacy(previous), current, Some(layer))
+            history_boxes(
+                i,
+                s,
+                InputPlan::legacy(previous),
+                current,
+                Some(layer),
+                pixels,
+            )
         })?;
         s.history.push(boxes);
     }
@@ -955,16 +963,25 @@ fn sample_export(
         if s.export.recent {
             s.required_history = s.motion.frames;
         }
+        let mut pixels = Vec::new();
         let (canvas, detected) = with_input_layer(i, i.current_time(), step, |input| {
             let layer = input.ok_or(ae::Error::InvalidParms)?;
             let canvas = layer_rect(layer)?;
             s.origin = [canvas.left as f32, canvas.top as f32];
             Ok((
                 canvas,
-                history_boxes(i, &s, InputPlan::legacy(canvas), canvas, Some(layer))?,
+                history_boxes(
+                    i,
+                    &s,
+                    InputPlan::legacy(canvas),
+                    canvas,
+                    Some(layer),
+                    &mut pixels,
+                )?,
             ))
         })?;
-        legacy_history(i, &mut s, canvas, step)?;
+        legacy_history(i, &mut s, canvas, step, &mut pixels)?;
+        drop(pixels);
         let dimensions = canvas.dimensions().ok_or(ae::Error::OutOfMemory)?;
         let analysis = run_core(i, |poll| {
             crate::analysis::from_regions(detected, None, dimensions, &s, &mut || poll())
@@ -1046,9 +1063,9 @@ fn render_worlds(
     s: &Settings,
     plan: InputPlan,
     request: Bounds,
-    input: Option<&ae::Layer>,
-    output: &mut ae::Layer,
+    (input, output): (Option<&ae::Layer>, &mut ae::Layer),
     cache: &Mutex<LabelCache>,
+    mut pixels: Vec<core::Pixel>,
 ) -> Result<String, ae::Error> {
     let started = Instant::now();
     if layer_rect(output)?.is_empty() {
@@ -1069,7 +1086,7 @@ fn render_worlds(
     if roi.is_empty() {
         return Ok("Empty output intersection\r\n".into());
     }
-    let (w, h, pixels) = read_pixels(i, plan, input)?;
+    let [w, h] = read_pixels(i, plan, input, &mut pixels)?;
     let mut frame = s.clone();
     let analysis = run_core(i, |poll| {
         crate::analysis::analyze(&pixels, w, h, &frame, &mut || poll())
@@ -1166,6 +1183,9 @@ fn smart_render(
     }
     let cb = extra.callbacks();
     let mut s = plan.settings.clone();
+    // One allocation for history and the current frame. No global or TLS
+    // cache, and no outstanding lease to drain at GlobalSetdown.
+    let mut pixels = Vec::new();
     for &previous in &plan.history {
         poll_abort(i)?;
         if previous.valid.is_empty() {
@@ -1174,7 +1194,16 @@ fn smart_render(
         }
         let layer = cb.checkout_layer_pixels(previous.id)?;
         let boxes = with_checkin(
-            || history_boxes(i, &s, previous, plan.current.canvas, layer.as_ref()),
+            || {
+                history_boxes(
+                    i,
+                    &s,
+                    previous,
+                    plan.current.canvas,
+                    layer.as_ref(),
+                    &mut pixels,
+                )
+            },
             || cb.checkin_layer_pixels(previous.id),
         )?;
         s.history.push(boxes);
@@ -1184,9 +1213,15 @@ fn smart_render(
     let input = cb.checkout_layer_pixels(id)?;
     with_checkin(
         || match cb.checkout_output()? {
-            Some(mut world) => {
-                render_worlds(i, &s, plan.current, roi, input.as_ref(), &mut world, cache)
-            }
+            Some(mut world) => render_worlds(
+                i,
+                &s,
+                plan.current,
+                roi,
+                (input.as_ref(), &mut world),
+                cache,
+                pixels,
+            ),
             None => Ok("No output world requested\r\n".into()),
         },
         || cb.checkin_layer_pixels(id),
@@ -1672,15 +1707,16 @@ impl Plugin {
                     }
                     let canvas = Bounds::from_size([0, 0], raw_in.width, raw_in.height)
                         .ok_or(ae::Error::BadCallbackParameter)?;
-                    legacy_history(in_data, &mut s, canvas, in_data.time_step())?;
+                    let mut pixels = Vec::new();
+                    legacy_history(in_data, &mut s, canvas, in_data.time_step(), &mut pixels)?;
                     render_worlds(
                         in_data,
                         &s,
                         InputPlan::legacy(canvas),
                         canvas,
-                        Some(&in_layer),
-                        &mut out_layer,
+                        (Some(&in_layer), &mut out_layer),
                         &self.labels,
+                        pixels,
                     )
                 })();
                 self.record_render(result, started)?;

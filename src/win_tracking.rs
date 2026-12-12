@@ -2,7 +2,7 @@
 use crate::{
     core::{self, Pixel},
     frame::Bounds,
-    pixels::{Format, World},
+    pixels::{Format, World, read_canvas},
     presets::Preset,
     tracking::{Range, Tracker},
     win_nulls::Lease,
@@ -472,7 +472,7 @@ fn copy_pixels(
 ) -> Result<(), String> {
     let width = usize::try_from(w.width).map_err(|_| "Invalid upstream width")?;
     let height = usize::try_from(w.height).map_err(|_| "Invalid upstream height")?;
-    let count = width
+    width
         .checked_mul(height)
         .filter(|n| *n > 0 && *n <= 32000000)
         .ok_or("Upstream frame exceeds 32 million pixels")?;
@@ -490,34 +490,38 @@ fn copy_pixels(
     let canvas =
         Bounds::from_size([0, 0], w.width, w.height).ok_or("Invalid upstream dimensions")?;
     let valid = canvas.intersection(r.into());
-    pixels
-        .try_reserve(count.saturating_sub(pixels.len()))
-        .map_err(|_| "Not enough memory for upstream frame")?;
-    pixels.resize(count, [0.; 4]);
-    if valid != canvas {
-        pixels.fill([0.; 4]);
-    }
-    if valid.is_empty() {
-        return Ok(());
-    }
-    let world = World::new(
-        w.data.cast(),
-        w.width,
-        w.height,
-        w.rowbytes as isize,
-        [0, 0],
-        format,
-    )
-    .ok_or("Invalid upstream frame stride/data")?;
+    let world = if valid.is_empty() {
+        None
+    } else {
+        Some(
+            World::new(
+                w.data.cast(),
+                w.width,
+                w.height,
+                w.rowbytes as isize,
+                [0, 0],
+                format,
+            )
+            .ok_or("Invalid upstream frame stride/data")?,
+        )
+    };
     // SAFETY: the receipt guards the source until copy_pixels returns. The
     // rendered region excludes uninitialized data, including row padding.
     unsafe {
-        world.read_into(valid, canvas, pixels, || {
-            if keep() {
-                Ok(())
-            } else {
-                Err("Cancelled".into())
-            }
-        })
+        read_canvas(
+            world.as_ref(),
+            valid,
+            canvas,
+            pixels,
+            || "Not enough memory for upstream frame".to_owned(),
+            || {
+                if keep() {
+                    Ok(())
+                } else {
+                    Err("Cancelled".into())
+                }
+            },
+        )?;
     }
+    Ok(())
 }

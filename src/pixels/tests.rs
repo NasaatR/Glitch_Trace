@@ -19,9 +19,9 @@ fn rejects_bad_depth_and_layout_before_access() {
         let r = Bounds::from_size([0; 2], 4, 2).unwrap();
         // SAFETY: zero-height world has no dereferenceable bytes.
         unsafe {
-            empty
-                .read_into(r, r, &mut [], || -> Result<(), ()> { panic!() })
-                .unwrap();
+            let mut pixels = Vec::new();
+            read_canvas(Some(&empty), r, r, &mut pixels, || (), || Ok(())).unwrap();
+            assert_eq!(pixels, [[0.; 4]; 8]);
             empty
                 .write_from(r, r, &[], || -> Result<(), ()> { panic!() })
                 .unwrap();
@@ -79,9 +79,7 @@ fn entire_integer_range_roundtrips_with_ae_white() {
         let mut pixels = vec![[0.; 4]; max as usize + 1];
         // SAFETY: initialized full row, no access to bytes during IO.
         unsafe {
-            world
-                .read_into(r, r, &mut pixels, || Ok::<_, ()>(()))
-                .unwrap()
+            read_canvas(Some(&world), r, r, &mut pixels, || (), || Ok(())).unwrap();
         }
         assert_eq!(pixels[max as usize][0], 1.);
         assert_eq!(pixels[0][1], 1.);
@@ -145,10 +143,10 @@ proptest! {
         // live in the same allocation. Both Rust pixel arrays are disjoint.
         unsafe {
             world.write_from(request, canvas, &src, || Ok::<_, ()>(())).unwrap();
-            world.read_into(request, canvas, &mut decoded, || Ok::<_, ()>(())).unwrap();
+            read_canvas(Some(&world), request, canvas, &mut decoded, || (), || Ok(())).unwrap();
         }
         let mut expected = vec![0xabu8; memory.len()];
-        let mut expected_pixels = vec![[-9.; 4]; 247];
+        let mut expected_pixels = vec![[0.; 4]; 247];
         for y in 0..h {
             for x in 0..w {
                 let (lx,ly) = (ox+x as i32,oy+y as i32);
@@ -257,7 +255,7 @@ fn pre_render_propagates_errors_without_publishing_a_partial_job() {
 #[test]
 fn no_false_negatives_at_exact_eight_bit_picker_threshold() {
     let mut raw = [255u8; 4];
-    let mut decoded = [[0.; 4]; 1];
+    let mut decoded = vec![[0.; 4]; 1];
     let mut s = crate::core::Settings {
         threshold: 0.,
         blur: 0.,
@@ -269,9 +267,7 @@ fn no_false_negatives_at_exact_eight_bit_picker_threshold() {
         let r = world.bounds();
         // SAFETY: single initialized ARGB pixel lives through the call.
         unsafe {
-            world
-                .read_into(r, r, &mut decoded, || Ok::<_, ()>(()))
-                .unwrap()
+            read_canvas(Some(&world), r, r, &mut decoded, || (), || Ok(())).unwrap();
         }
         s.key = [value as f32 / 255., 1., 1., 1.];
         assert_eq!(
@@ -348,5 +344,215 @@ fn separate_shifted_output_tiles_reconstruct_the_full_global_render_at_each_dept
             }
         }
         assert_eq!(assembled, reference);
+    }
+}
+
+fn row_parity(format: Format, native: &[u8], pixels: &[Pixel]) {
+    let n = pixels.len();
+    assert_eq!(native.len(), n * format.bytes());
+    let mut reference = vec![MaybeUninit::new([0.; 4]); n];
+    decode_scalar(format, native, &mut reference);
+    let mut expected = vec![MaybeUninit::new(0xab); native.len() + 17];
+    encode_scalar(format, pixels, &mut expected[3..3 + native.len()]);
+    let compare = |decode: fn(Format, &[u8], &mut [MaybeUninit<Pixel>]),
+                   encode: fn(Format, &[Pixel], &mut [MaybeUninit<u8>])| {
+        let mut got = vec![MaybeUninit::new([-99.; 4]); n + 2];
+        decode(format, native, &mut got[1..=n]);
+        // SAFETY: all slots (including guards) have an initial sentinel.
+        let bits = |p: &MaybeUninit<Pixel>| unsafe { p.assume_init() }.map(f32::to_bits);
+        assert_eq!(bits(&got[0]), [(-99f32).to_bits(); 4]);
+        assert_eq!(bits(&got[n + 1]), bits(&got[0]));
+        for (i, (a, b)) in reference.iter().zip(&got[1..]).enumerate() {
+            assert_eq!(bits(a), bits(b), "decode {format:?}, pixel {i}");
+        }
+        let mut actual = vec![MaybeUninit::new(0xab); native.len() + 17];
+        encode(format, pixels, &mut actual[3..3 + native.len()]);
+        for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+            // SAFETY: same initial sentinel on all bytes, including guards.
+            unsafe {
+                assert_eq!(
+                    a.assume_init(),
+                    b.assume_init(),
+                    "encode {format:?}, byte {i}"
+                )
+            };
+        }
+    };
+    compare(decode_row, encode_row);
+    #[cfg(target_arch = "x86_64")]
+    compare(x86::decode_sse2, x86::encode_sse2);
+}
+
+#[test]
+fn integer_simd_covers_every_code_and_both_neighbors_of_every_half_step() {
+    for (format, white, max) in [
+        (Format::Argb8, 255., 255u16),
+        (Format::Argb16, 32768., 65535),
+    ] {
+        let mut native = vec![0x11];
+        let mut src = Vec::new();
+        for v in 0..=max {
+            for c in [v, v.rotate_left(5), !v, v.wrapping_mul(71)] {
+                native.extend_from_slice(&c.to_le_bytes()[..format.bytes() / 4]);
+            }
+            let t = (v as f32 + 0.5) / white;
+            src.push([t.next_down(), t, t.next_up(), v as f32 / white]);
+        }
+        row_parity(format, &native[1..], &src);
+    }
+}
+
+#[test]
+fn pixel_kernels_preserve_float_bits_and_integer_saturation_on_short_odd_rows() {
+    let special = [
+        f32::from_bits(0x7f801234),
+        f32::from_bits(0xffc56789),
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.,
+        0.,
+        1.,
+        -2.,
+        1.5,
+        32768.,
+        f32::from_bits(1),
+        f32::MAX,
+        0.5,
+        (0.5f32 / 32768.).next_down(),
+        (0.5f32 / 255.).next_down(),
+    ];
+    let pixels: Vec<Pixel> = (0..35)
+        .map(|i| std::array::from_fn(|c| special[(i * 4 + c) % special.len()]))
+        .collect();
+    let mut native = vec![0x77];
+    for v in pixels.iter().flatten() {
+        native.extend_from_slice(&v.to_ne_bytes());
+    }
+    for f in [Format::Argb8, Format::Argb16, Format::ArgbFloat] {
+        for n in 0..=pixels.len() {
+            row_parity(f, &native[1..1 + n * f.bytes()], &pixels[..n]);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+    #[test]
+    fn arbitrary_channel_bits_match_scalar_with_unaligned_rows(
+        words in prop::collection::vec(any::<[u32;4]>(),1..130),
+        skew in 0usize..32
+    ) {
+        let pixels: Vec<_> = words.iter().map(|p|p.map(f32::from_bits)).collect();
+        let mut native = vec![0x57;skew];
+        for v in words.iter().flatten() {
+            native.extend_from_slice(&v.to_ne_bytes());
+        }
+        for f in [Format::Argb8, Format::Argb16, Format::ArgbFloat] {
+            row_parity(f,&native[skew..skew+words.len()*f.bytes()],&pixels);
+        }
+    }
+}
+
+#[test]
+fn clipped_reuse_clears_stale_margins_and_only_publishes_complete_frames() {
+    let canvas = Bounds::from_size([-3, -5], 17, 35).unwrap();
+    let mut bytes = vec![255u8; 11 * 33 * 4];
+    let world = World::new(bytes.as_mut_ptr(), 11, 33, 44, [-1, -4], Format::Argb8).unwrap();
+    let mut dst = vec![[f32::NAN; 4]; 17 * 35];
+    let ptr = dst.as_ptr();
+    for stop in 1..=3 {
+        let mut calls = 0;
+        // SAFETY: live disjoint, initialized world on every poll.
+        let err = unsafe {
+            read_canvas(
+                Some(&world),
+                canvas,
+                canvas,
+                &mut dst,
+                || "oom",
+                || {
+                    calls += 1;
+                    if calls == stop { Err("stop") } else { Ok(()) }
+                },
+            )
+        };
+        assert_eq!(err, Err("stop"));
+        assert!(dst.is_empty());
+    }
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut calls = 0;
+        unsafe {
+            read_canvas(
+                Some(&world),
+                canvas,
+                canvas,
+                &mut dst,
+                || (),
+                || {
+                    calls += 1;
+                    assert!(calls < 2);
+                    Ok(())
+                },
+            )
+        }
+    }));
+    assert!(panic.is_err() && dst.is_empty());
+    for src in [Some(&world), None, Some(&world)] {
+        // The plan covers the canvas, the real world is inset on all sides.
+        unsafe {
+            read_canvas(src, canvas, canvas, &mut dst, || (), || Ok(())).unwrap();
+        }
+        assert_eq!(ptr, dst.as_ptr());
+        for (i, p) in dst.iter().enumerate() {
+            let covered =
+                src.is_some() && (2..13).contains(&(i % 17)) && (1..34).contains(&(i / 17));
+            assert_eq!(*p, [if covered { 1. } else { 0. }; 4]);
+        }
+    }
+    let huge = Bounds {
+        left: i32::MIN,
+        right: i32::MAX,
+        top: 1,
+        bottom: 2,
+    };
+    let err = unsafe { read_canvas(None, canvas, huge, &mut dst, || "oom", || panic!()) };
+    assert_eq!(err, Err("oom"));
+    assert!(dst.is_empty());
+}
+
+#[test]
+fn only_the_valid_subrectangle_needs_initialized_native_memory() {
+    // Miri can catch a vector overread even when the extra bytes would fit in
+    // the same allocation. Both guard rows and all padding stay uninitialized.
+    let canvas = Bounds::from_size([-3, 4], 23, 5).unwrap();
+    let valid = Bounds::from_size([-1, 5], 19, 3).unwrap();
+    let mut dst = Vec::new();
+    let src: Vec<_> = (0..115)
+        .map(|i| [(i % 2) as f32, ((i / 2) % 2) as f32, 0., 1.])
+        .collect();
+    for f in [Format::Argb8, Format::Argb16, Format::ArgbFloat] {
+        let stride = 23 * f.bytes() + 7;
+        let mut bytes = vec![MaybeUninit::<u8>::uninit(); 5 * stride + 1];
+        let mut world = World::new(
+            bytes.as_mut_ptr().wrapping_add(1 + 4 * stride).cast(),
+            23,
+            5,
+            -(stride as isize),
+            [-3, 4],
+            f,
+        )
+        .unwrap();
+        // SAFETY: the writer has exclusive access to this private allocation.
+        // On success exactly the requested span on each visible row is readable.
+        unsafe {
+            world
+                .write_from(valid, canvas, &src, || Ok::<_, ()>(()))
+                .unwrap();
+            read_canvas(Some(&world), valid, canvas, &mut dst, || (), || Ok(())).unwrap();
+        }
+        for (i, p) in dst.iter().enumerate() {
+            let covered = (1..4).contains(&(i / 23)) && (2..21).contains(&(i % 23));
+            assert_eq!(*p, if covered { src[i] } else { [0.; 4] });
+        }
     }
 }

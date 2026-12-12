@@ -457,25 +457,36 @@ pub fn detect_min_area(
     }
     Ok(boxes)
 }
+// A canvas may have just a few mark/label rows. Reserve fallibly once,
+// then initialize a packed scanline only on its first use. Reuse those
+// scanlines for all subsequent passes within this render.
+#[derive(Clone, Copy)]
+struct CoverageRow {
+    base: usize,
+    dirty: Option<(usize, usize)>,
+}
 struct Coverage {
     w: usize,
     h: usize,
     a: Vec<f32>,
-    dirty: Vec<Option<(usize, usize)>>,
+    rows: Vec<Option<CoverageRow>>,
 }
 impl Coverage {
     fn new(w: usize, h: usize) -> Result<Self, RenderError> {
+        let mut a = Vec::new();
+        a.try_reserve_exact(w.checked_mul(h).ok_or(RenderError::Dimensions)?)
+            .map_err(|_| RenderError::Allocation)?;
         Ok(Self {
             w,
             h,
-            a: zeros(w * h)?,
-            dirty: zeros(h)?,
+            a,
+            rows: zeros(h)?,
         })
     }
     fn clear(&mut self) {
-        for (y, span) in self.dirty.iter_mut().enumerate() {
-            if let Some((x0, x1)) = span.take() {
-                self.a[y * self.w + x0..y * self.w + x1].fill(0.);
+        for row in self.rows.iter_mut().flatten() {
+            if let Some((x0, x1)) = row.dirty.take() {
+                self.a[row.base + x0..row.base + x1].fill(0.);
             }
         }
     }
@@ -489,12 +500,19 @@ impl Coverage {
         }
         let (ux0, uy0, ux1, uy1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
         for y in uy0..uy1 {
-            self.dirty[y] = Some(match self.dirty[y] {
+            let slot = self.rows[y].get_or_insert_with(|| {
+                let base = self.a.len();
+                // Each of h rows can grow a by w only once. The reservation
+                // above covers even a dense overlay, independent of draw order.
+                self.a.resize(base + self.w, 0.);
+                CoverageRow { base, dirty: None }
+            });
+            slot.dirty = Some(match slot.dirty {
                 Some((lo, hi)) => (lo.min(ux0), hi.max(ux1)),
                 None => (ux0, ux1),
             });
             let fy = y as f32 + 0.5;
-            let row = &mut self.a[y * self.w + ux0..y * self.w + ux1];
+            let row = &mut self.a[slot.base + ux0..slot.base + ux1];
             for (dx, dst) in row.iter_mut().enumerate() {
                 let val = f((ux0 + dx) as f32 + 0.5, fy);
                 if val > *dst {
@@ -577,12 +595,16 @@ impl Coverage {
             return;
         }
         let (cr, cg, cb, ca) = (color[0], color[1], color[2], color[3]);
-        for (y, &span) in self.dirty.iter().enumerate() {
-            let Some((x0, x1)) = span else {
+        for (y, &slot) in self.rows.iter().enumerate() {
+            let Some(CoverageRow {
+                base,
+                dirty: Some((x0, x1)),
+            }) = slot
+            else {
                 continue;
             };
             let range = y * self.w + x0..y * self.w + x1;
-            for (p, &cov) in out[range.clone()].iter_mut().zip(&self.a[range]) {
+            for (p, &cov) in out[range].iter_mut().zip(&self.a[base + x0..base + x1]) {
                 if cov <= 0. {
                     continue;
                 }
@@ -1386,4 +1408,54 @@ fn render_buffer(
     }
     checkpoint(&mut cb)?;
     Ok(Output { pixels: out, boxes })
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn coverage_allocates_rows_once_and_clears_gaps_in_nonmonotonic_draw_order() {
+        let mut c = Coverage::new(32, 100).unwrap();
+        let pointer = c.a.as_ptr();
+        assert!(c.a.is_empty());
+        let mark = |x: f32, y: f32| Box2 {
+            x0: x,
+            x1: x + 1.,
+            y0: y,
+            y1: y + 1.,
+        };
+        let mut output = vec![[0.; 4]; 3200];
+        for (x, y) in [(25., 97.), (6., 12.), (3., 97.), (5., 12.)] {
+            c.region(mark(x, y), |_, _| 1.);
+        }
+        assert_eq!(c.a.len(), 64);
+        c.composite(&mut output, [1.; 4], 1.);
+        assert_eq!(output.iter().filter(|p| p[3] != 0.).count(), 4);
+        assert_eq!(output[97 * 32 + 25], [1.; 4]);
+        assert_eq!(output[12 * 32 + 5], [1.; 4]);
+        c.clear();
+        output.fill([0.; 4]);
+        for x in [0., 31.] {
+            c.region(mark(x, 97.), |_, _| 0.5);
+        }
+        c.composite(&mut output, [1.; 4], 1.);
+        assert_eq!(output.iter().filter(|p| p[3] != 0.).count(), 2);
+        assert_eq!(output[97 * 32 + 25], [0.; 4]);
+        assert_eq!(output[97 * 32], [0.5; 4]);
+        assert_eq!(c.a.len(), 64);
+        c.clear();
+        c.region(
+            Box2 {
+                x0: 0.,
+                x1: 32.,
+                y0: 0.,
+                y1: 100.,
+            },
+            |_, _| 1.,
+        );
+        assert_eq!(c.a.len(), 3200);
+        assert_eq!(c.a.as_ptr(), pointer);
+        assert!(c.a.iter().all(|v| *v == 1.));
+    }
 }
